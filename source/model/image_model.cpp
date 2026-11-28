@@ -185,6 +185,7 @@ auto task_type(std::string_view postprocess_type) -> std::optional<Task> {
     return Task::Segment;
   return std::nullopt;
 }
+
 auto task_type(const hrtc::AlgoParam& algo) -> std::optional<Task> {
   const kitzoo::json::Reader reader{algo.config};
   if (!reader.is_parse_success() || !reader.raw().is_object())
@@ -398,6 +399,7 @@ template <typename Result>
 auto ImageModel<Result>::process_sync(const core::Image& src, const core::Rect& src_rect) -> std::optional<Result> {
   return run<true>({&src, 1}, {&src_rect, 1});
 }
+
 template <typename Result>
 auto ImageModel<Result>::process_sync(const Vector<core::Image>& srcs, const Vector<core::Rect>& src_rects)
     -> std::optional<Vector<Result>> {

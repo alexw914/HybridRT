@@ -183,6 +183,7 @@ auto OcrModel::create(const hrtc::AlgoParam& detection, const hrtc::AlgoParam& r
     return nullptr;
   return model;
 }
+
 auto OcrModel::create(const hrtc::Package& package, std::string_view detection, std::string_view recognition)
     -> UniquePtr<OcrModel> {
   const auto* det = package.find(detection);
@@ -197,6 +198,7 @@ auto OcrModel::process_sync(const core::Image& src) -> std::optional<postprocess
     return std::nullopt;
   return std::move(results->front());
 }
+
 auto OcrModel::process_sync(const Vector<core::Image>& srcs) -> std::optional<Vector<postprocess::OcrResult>> {
   if (srcs.empty())
     return Vector<postprocess::OcrResult>{};

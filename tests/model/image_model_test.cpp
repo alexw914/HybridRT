@@ -672,6 +672,7 @@ auto expect_same(const hrt::postprocess::ObjectBox& batched, const hrt::postproc
   EXPECT_NEAR(batched.rect.width, single.rect.width, 1e-2F);
   EXPECT_NEAR(batched.rect.height, single.rect.height, 1e-2F);
 }
+
 auto expect_same(const hrt::postprocess::KeypointObject& batched, const hrt::postprocess::KeypointObject& single)
     -> void {
   expect_same(batched.box, single.box);
@@ -682,6 +683,7 @@ auto expect_same(const hrt::postprocess::KeypointObject& batched, const hrt::pos
     EXPECT_NEAR(batched.keypoints[i].score, single.keypoints[i].score, 1e-4F);
   }
 }
+
 auto expect_same(const hrt::postprocess::SegmentObject& batched, const hrt::postprocess::SegmentObject& single,
                  double min_mask_iou) -> void {
   expect_same(batched.box, single.box);
@@ -702,6 +704,7 @@ auto expect_same(const hrt::postprocess::SegmentObject& batched, const hrt::post
   const auto iou = combined == 0 ? 1.0 : static_cast<double>(intersection) / static_cast<double>(combined);
   EXPECT_GE(iou, min_mask_iou) << different << " differing mask pixels";
 }
+
 auto expect_same(const hrt::postprocess::ClassifyResult& batched, const hrt::postprocess::ClassifyResult& single)
     -> void {
   ASSERT_EQ(batched.size(), single.size());
@@ -711,6 +714,7 @@ auto expect_same(const hrt::postprocess::ClassifyResult& batched, const hrt::pos
       EXPECT_NEAR(batched[output][i], single[output][i], 1e-4F);
   }
 }
+
 template <typename Map>
 auto expect_same(const Map& batched, const Map& single, double min_mask_iou = 1.0) -> void {
   ASSERT_EQ(batched.size(), single.size());

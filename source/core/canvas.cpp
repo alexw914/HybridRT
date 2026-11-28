@@ -70,6 +70,7 @@ auto draw(cv::Mat& canvas, const postprocess::DetectResultMap& result) -> void {
       draw_box(canvas, box, cls, 3);
   }
 }
+
 auto draw(cv::Mat& canvas, const postprocess::RotatedResultMap& result) -> void {
   for (const auto& [cls, boxes] : result) {
     for (const auto& box : boxes) {
@@ -143,6 +144,7 @@ auto draw(cv::Mat& canvas, const postprocess::KeypointResultMap& result) -> void
     }
   }
 }
+
 auto draw(cv::Mat& canvas, const postprocess::SegmentResultMap& result) -> void {
   for (const auto& [cls, objects] : result) {
     for (const auto& object : objects) {
