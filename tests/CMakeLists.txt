@@ -91,7 +91,7 @@ hybridrt_add_unit_test(memory SOURCES core/memory_test.cpp DEPENDS hrt::hybridrt
 hybridrt_add_unit_test(image_preprocessor SOURCES preprocess/image_preprocessor_test.cpp DEPENDS hrt::hybridrt)
 hybridrt_add_unit_test(postprocessor_factory SOURCES postprocess/postprocessor_factory_test.cpp DEPENDS hrt::hybridrt)
 hybridrt_add_unit_test(ocr SOURCES postprocess/ocr_test.cpp DEPENDS hrt::hybridrt)
-hybridrt_add_unit_test(ocr_model SOURCES model/ocr_model_test.cpp DEPENDS hrt::hybridrt)
+hybridrt_add_unit_test(ocr_model SOURCES model/ocr_model_test.cpp DEPENDS hrt::hybridrt $<TARGET_NAME_IF_EXISTS:opencv_geometry>)
 hybridrt_enable_model_test(ocr_model)
 
 if(HRT_USE_CUDA)
