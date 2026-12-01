@@ -10,7 +10,7 @@
 set(_module_dir "${CMAKE_CURRENT_LIST_DIR}/module")
 
 if(ORT_ROOT)
-    include(${_module_dir}/onnxruntime.cmake)
+    include(${_module_dir}/OnnxRuntime.cmake)
     set(HRT_USE_ORT ON)
 endif()
 
@@ -19,8 +19,8 @@ if(OpenVINO_ROOT)
     set(HRT_USE_OPENVINO ON)
 endif()
 
-if(ncnn_ROOT)
-    include(${_module_dir}/ncnn.cmake)
+if(NCNN_ROOT)
+    include(${_module_dir}/NCNN.cmake)
     set(HRT_USE_NCNN ON)
 endif()
 
@@ -30,15 +30,15 @@ if(MNN_ROOT)
 endif()
 
 if(RKNN_ROOT AND RGA_ROOT)
-    include(${_module_dir}/rknn.cmake)
-    include(${_module_dir}/rga.cmake)
+    include(${_module_dir}/RKNN.cmake)
+    include(${_module_dir}/RGA.cmake)
     set(HRT_USE_RKNN ON)
 elseif(RKNN_ROOT OR RGA_ROOT)
     message(FATAL_ERROR "RKNN_ROOT and RGA_ROOT must be set together")
 endif()
 
 if(CANN_ROOT)
-    include(${_module_dir}/cann.cmake)
+    include(${_module_dir}/CANN.cmake)
     set(HRT_USE_CANN ON)
 endif()
 

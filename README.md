@@ -30,11 +30,13 @@ Install the SDK for each inference backend you want to enable.
 | Platform | Build toolchain | Verification coverage |
 | --- | --- | --- |
 | Linux x86_64 | GCC 11.4 / 13.3; Clang 18.1.3 | CI with ONNX Runtime; additional NVIDIA CUDA / TensorRT validation |
-| Linux x86_64 / PPU ZW810E | GCC 11.4, CUDA Toolkit 12.3, CMake 3.31 | ONNX Runtime 1.20.1 CUDA EP, CUDA preprocessing and ReLU / YOLO model inference validated; performance data in [benchmark results](assets/benchmark.md) |
-| Windows x64 | MSVC 19.50 (19.44 for CUDA 12.x builds) | CI with ONNX Runtime and real-model validation; additional MNN, ncnn and TensorRT tests |
+| Linux x86_64 / PPU ZW810E | GCC 11.4, CUDA Toolkit 12.3 | ONNX Runtime CUDA EP, CUDA preprocessing and model inference validation |
+| Windows x64 | MSVC 19.50 | CI with ONNX Runtime and real-model validation; additional MNN, ncnn and TensorRT tests |
 | macOS arm64 | Apple Clang 21.0.0 | CI with ONNX Runtime; additional CoreML and MNN CPU validation |
 | Linux aarch64 / RK3588 | Arm GNU Toolchain 12.2 | RKNN / RGA (RGA3 only), MNN and ncnn board validation |
-| Linux aarch64 / Ascend | GCC 12.3 | CANN engine and host preprocessing validation on an Ascend 910B2; DVPP operators validated on an Atlas 300V Pro |
+| Linux aarch64 / Ascend | GCC 12.3 | CANN engine and host preprocessing validation on Ascend 910B2; DVPP operators validated on Atlas 300V Pro |
+
+Performance data is in [benchmark results](assets/benchmark.md).
 
 Build with ONNX Runtime, using Ninja:
 
@@ -44,13 +46,7 @@ cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
 cmake --build build/debug --parallel
 ```
 
-The default build includes tools and examples; tests are opt-in. CMake searches for
-OpenCV in the system installation. Set OpenCV_DIR only when it cannot be found.
-On Windows, run from an MSVC developer shell and use the matching Windows SDKs. CUDA builds
-compile a kernel with nvcc, which accepts only the MSVC toolsets its CUDA version supports: with
-CUDA 12.x and Visual Studio 2026, open the shell with `vcvars64.bat -vcvars_ver=14.44`.
-For cross-compilation, add -DCMAKE_TOOLCHAIN_FILE=<toolchain.cmake> and provide
-target-platform OpenCV and backend SDKs.
+The default build includes tools and examples; tests are opt-in.
 
 | CMake option | Purpose | Default in a standalone build |
 | --- | --- | --- |
@@ -61,6 +57,7 @@ target-platform OpenCV and backend SDKs.
 | `HYBRIDRT_BUILD_C_API` | Build the `hybridrt_c` shared library with the C API | OFF |
 | `HYBRIDRT_BUILD_PYTHON` | Build the C API for the Python package and register its tests | OFF |
 | `HYBRIDRT_BUILD_RUST` | Build the C API for the Rust crates and register their tests | OFF |
+| `HYBRIDRT_INSTALL` | Generate install rules for libraries, headers and tools | ON |
 
 To enable and run tests:
 
@@ -128,7 +125,7 @@ Enable one or more backends by providing their SDK paths at CMake configuration 
 | [OpenVINO](https://github.com/openvinotoolkit/openvino) | openvino | IR (XML + BIN) | `-DOpenVINO_ROOT=<sdk>` | 2026.4.1 | 2026.4.1 |
 | [TensorRT](https://github.com/NVIDIA/TensorRT) | trt | TensorRT engine | `-DTensorRT_ROOT=<sdk>`; CUDA Toolkit with nvcc required (`CMAKE_CUDA_ARCHITECTURES` defaults to `all-major`) | 8.5+ | 10.16.1 |
 | [MNN](https://github.com/alibaba/MNN) | mnn | MNN | `-DMNN_ROOT=<sdk>` | Not pinned | 3.0.0 |
-| [ncnn](https://github.com/Tencent/ncnn) | ncnn | ncnn param + bin | `-Dncnn_ROOT=<sdk>` | Not pinned | 1.0.20261007 |
+| [ncnn](https://github.com/Tencent/ncnn) | ncnn | ncnn param + bin | `-DNCNN_ROOT=<sdk>` | Not pinned | 1.0.20261007 |
 | [RKNN](https://github.com/airockchip/rknn-toolkit2) | rknn | RKNN | `-DRKNN_ROOT=<sdk>` `-DRGA_ROOT=<sdk>` | Not pinned | 2.3.2 |
 | [CANN](https://www.hiascend.com/en/software/cann) | cann | Ascend OM | `-DCANN_ROOT=<sdk>` | 8.2 | 8.2 and 9.0.0 |
 
