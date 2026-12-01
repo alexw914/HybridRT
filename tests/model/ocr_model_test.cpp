@@ -24,6 +24,36 @@
 
 namespace {
 
+TEST(OcrModelTest, ValidatesConfigsAndMissingPackageAlgosWithoutModels) {
+  hrt::hrtc::AlgoParam det;
+  det.name = "det";
+  det.config = R"({"preprocess": {}, "postprocess": {"type": "Ocr", "stage": "detection"}})";
+  det.engine.engine_type = "ort";
+
+  hrt::hrtc::AlgoParam rec;
+  rec.name = "rec";
+  rec.config =
+      R"({"preprocess": {}, "postprocess": {"type": "Ocr", "stage": "recognition", "dictionary": "string:a\n"}})";
+  rec.engine.engine_type = "ort";
+
+  EXPECT_TRUE(hrt::model::check_ocr_config(det, rec).empty());
+  // Swapped stages, non-Ocr postprocessors and unknown keys must be rejected.
+  EXPECT_FALSE(hrt::model::check_ocr_config(rec, det).empty());
+  EXPECT_FALSE(hrt::model::check_ocr_config(det, det).empty());
+
+  auto bad_det = det;
+  bad_det.config = R"({"preprocess": {}, "postprocess": {"type": "Ocr", "stage": "detection", "threshold": 2.0}})";
+  EXPECT_FALSE(hrt::model::check_ocr_config(bad_det, rec).empty());
+
+  auto bad_rec = rec;
+  bad_rec.config = R"({"preprocess": {}, "postprocess": {"type": "GeneralClassify"}})";
+  EXPECT_FALSE(hrt::model::check_ocr_config(det, bad_rec).empty());
+
+  hrt::hrtc::Package empty_package;
+  EXPECT_EQ(hrt::model::OcrModel::create(empty_package, "det", "rec"), nullptr);
+  EXPECT_EQ(hrt::model::OcrModel::create(bad_det, rec), nullptr);
+}
+
 TEST(OcrModelTest, RunsPackedModelsWithoutExternalDictionary) {
 #ifdef HRT_ORT_MODEL_TEST
   hrt::hrtc::Package package;

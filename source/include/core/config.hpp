@@ -10,11 +10,15 @@
 
 #include <hrt/core/buffer.hpp>
 #include <hrt/core/containers.hpp>
+#include <hrt/core/image.hpp>
+#include <hrt/engine/engine.hpp>
+#include <hrt/preprocess/image_preprocessor.hpp>
 
 #include <kitzoo/json/reader.hpp>
 
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <string_view>
 
 namespace hrt::core {
@@ -97,6 +101,23 @@ auto read_enum(const kitzoo::json::Json& object, std::string_view key, Enum& val
   }
   value = parsed;
 }
+
+auto is_planar(ImageFormat format) -> bool;
+
+auto is_yuv(ImageFormat format) -> bool;
+
+// Device a preprocessor needs as the current context; CPU-side ones (RGA
+// included) and auto, which follows the engine, need none.
+auto device_type_of(preprocess::ImagePreprocessorType type) -> DeviceType;
+
+// Expands a scalar `pad_value` in a preprocess JSON section into a 3-element array.
+auto preprocess_config(kitzoo::json::Json section) -> kitzoo::json::Json;
+
+// Allocates buffers for `protos`; when `host_engine` is non-null, prefers its fast host memory.
+auto create_buffers(const Vector<BufferProto>& protos, const engine::Engine* host_engine) -> std::optional<Buffers>;
+
+// Views a batch-1 4-D model input buffer as an Image matching `format` and `layout`.
+auto create_input_image(const Buffer& input, ImageFormat format, engine::DataLayout layout) -> std::optional<Image>;
 
 } // namespace hrt::core
 

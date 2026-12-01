@@ -11,6 +11,7 @@ function(hybridrt_configure_target target)
         ${target}
         PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
                $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>
+               $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_features(${target} PUBLIC cxx_std_20)
     set_target_properties(
@@ -204,4 +205,48 @@ if(HYBRIDRT_BUILD_C_API)
         target_link_options(hybridrt_c PRIVATE "LINKER:--exclude-libs,ALL")
     endif()
     hybridrt_deploy_runtime(hybridrt_c)
+endif()
+
+# -- Install & CMake package export -------------------------------------------
+if(HYBRIDRT_INSTALL)
+    install(
+        DIRECTORY "${PROJECT_SOURCE_DIR}/include/hrt"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+        FILES_MATCHING PATTERN "*.hpp")
+    install(
+        FILES "${PROJECT_BINARY_DIR}/include/hrt/core/version.hpp"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/hrt/core")
+    install(
+        TARGETS hrtc hybridrt
+        ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+
+    if(HYBRIDRT_BUILD_C_API)
+        include(CMakePackageConfigHelpers)
+        install(
+            FILES "${PROJECT_SOURCE_DIR}/include/capi/hrt.h"
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/capi")
+        install(
+            TARGETS hybridrt_c
+            EXPORT hybridrtTargets
+            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+            LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+            ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+        install(
+            EXPORT hybridrtTargets
+            FILE hybridrtTargets.cmake
+            NAMESPACE hrt::
+            DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/hybridrt")
+        configure_package_config_file(
+            "${PROJECT_SOURCE_DIR}/cmake/hybridrtConfig.cmake.in"
+            "${CMAKE_CURRENT_BINARY_DIR}/hybridrtConfig.cmake"
+            INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/hybridrt")
+        write_basic_package_version_file(
+            "${CMAKE_CURRENT_BINARY_DIR}/hybridrtConfigVersion.cmake"
+            VERSION ${PROJECT_VERSION}
+            COMPATIBILITY SameMajorVersion)
+        install(
+            FILES "${CMAKE_CURRENT_BINARY_DIR}/hybridrtConfig.cmake"
+                  "${CMAKE_CURRENT_BINARY_DIR}/hybridrtConfigVersion.cmake"
+            DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/hybridrt")
+    endif()
 endif()

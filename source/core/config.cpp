@@ -6,6 +6,7 @@
 
 #include "include/core/config.hpp"
 
+#include <kitzoo/log/logger.hpp>
 #include <kitzoo/utilities/str.hpp>
 
 #include <algorithm>
@@ -221,6 +222,77 @@ auto fix_shapes(const Map<String, Vector<std::int64_t>>& fixed, const Vector<Str
     else
       problems.push_back(String(section) + "." + names[i] + ": does not fit the model shape " + Json(shape).dump());
   }
+}
+
+auto is_planar(ImageFormat format) -> bool {
+  return format == ImageFormat::PlanarRgb || format == ImageFormat::PlanarBgr || format == ImageFormat::Gray;
+}
+
+auto is_yuv(ImageFormat format) -> bool {
+  return format == ImageFormat::Nv12 || format == ImageFormat::Nv21 || format == ImageFormat::Yu12 ||
+         format == ImageFormat::Yv12;
+}
+
+auto device_type_of(preprocess::ImagePreprocessorType type) -> DeviceType {
+  switch (type) {
+  case preprocess::ImagePreprocessorType::Cuda:
+    return DeviceType::Cuda;
+  case preprocess::ImagePreprocessorType::Dvpp:
+    return DeviceType::Ascend;
+  default:
+    return DeviceType::Cpu;
+  }
+}
+
+auto preprocess_config(Json section) -> Json {
+  const auto value = section.find("pad_value");
+  if (value != section.end() && value->is_number())
+    *value = Json::array({*value, *value, *value});
+  return section;
+}
+
+auto create_buffers(const Vector<BufferProto>& protos, const engine::Engine* host_engine) -> std::optional<Buffers> {
+  Buffers buffers;
+  for (const auto& proto : protos) {
+    SharedPtr<Buffer> buffer;
+    if (auto memory = host_engine != nullptr ? host_engine->create_host_memory() : nullptr) {
+      buffer = std::make_shared<Buffer>(std::move(memory), proto);
+      if (!buffer->valid()) {
+        KZ_LOG_WARN("HybridRT: engine host memory is unavailable; using the engine IO memory");
+        buffer.reset();
+      }
+    }
+    if (buffer == nullptr)
+      buffer = std::make_shared<Buffer>(proto);
+    if (!buffer->valid()) {
+      KZ_LOG_ERROR("HybridRT: cannot allocate engine IO");
+      return std::nullopt;
+    }
+    buffers.push_back(std::move(buffer));
+  }
+  return buffers;
+}
+
+auto create_input_image(const Buffer& input, ImageFormat format, engine::DataLayout layout) -> std::optional<Image> {
+  const auto& shape = input.shape();
+  const auto nchw = layout == engine::DataLayout::Nchw;
+  if (shape.size() != 4 || shape[0] != 1 || (!is_yuv(format) && is_planar(format) != nchw)) {
+    KZ_LOG_ERROR("HybridRT: image input must be batch-1 4-D and match dst_image_format's layout");
+    return std::nullopt;
+  }
+  Size size = nchw ? Size{static_cast<int>(shape[3]), static_cast<int>(shape[2])}
+                   : Size{static_cast<int>(shape[2]), static_cast<int>(shape[1])};
+  if (is_yuv(format))
+    size.height = size.height * 2 / 3;
+  const auto& stride = input.stride();
+  Stride image_stride{stride[0]};
+  image_stride.insert(image_stride.end(), stride.begin() + 2, stride.end());
+  Image image(input.memory()->ref(), format, input.data_type(), size, image_stride);
+  if (!image.valid()) {
+    KZ_LOG_ERROR("HybridRT: the engine input does not fit a {}x{} image", size.width, size.height);
+    return std::nullopt;
+  }
+  return image;
 }
 
 } // namespace hrt::core

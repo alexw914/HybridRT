@@ -54,4 +54,17 @@ TEST(TensorrtEngineTest, CreatesPinnedHostMemory) {
   EXPECT_TRUE(std::all_of(copied, copied + back->bytes(), [](std::uint8_t value) -> bool { return value == 7; }));
 }
 
+TEST(TensorrtEngineTest, RejectsInvalidConfigAndEmptyPlan) {
+  auto engine = hrt::engine::Engine::create(hrt::engine::EngineType::TensorRt);
+  ASSERT_NE(engine, nullptr);
+  EXPECT_EQ(hrt::engine::device_type_of(hrt::engine::EngineType::TensorRt), hrt::core::DeviceType::Cuda);
+
+  hrt::hrtc::EngineParam param;
+  param.engine_type = "trt";
+  EXPECT_FALSE(engine->initialize(param));
+
+  param.config = R"({"unknown_option": true})";
+  EXPECT_FALSE(engine->initialize(param));
+}
+
 } // namespace

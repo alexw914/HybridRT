@@ -29,13 +29,6 @@ auto check_options(const ImageModelOptions& options, std::string_view algo) -> b
   return true;
 }
 
-auto preprocess_config(kitzoo::json::Json section) -> kitzoo::json::Json {
-  const auto value = section.find("pad_value");
-  if (value != section.end() && value->is_number())
-    *value = kitzoo::json::Json::array({*value, *value, *value});
-  return section;
-}
-
 // nullptr when the backend is not compiled in or the model does not load.
 auto load_engine(const hrtc::EngineParam& param) -> UniquePtr<engine::Engine> {
   auto engine = engine::Engine::create(engine::engine_type_from(param.engine_type));
@@ -49,24 +42,11 @@ struct LoadedEngine {
   UniquePtr<engine::Engine> engine;
 };
 
-// Device a preprocessor needs as the current context; CPU-side ones (RGA
-// included) and auto, which follows the engine, need none.
-auto device_type(preprocess::ImagePreprocessorType type) -> core::DeviceType {
-  switch (type) {
-  case preprocess::ImagePreprocessorType::Cuda:
-    return core::DeviceType::Cuda;
-  case preprocess::ImagePreprocessorType::Dvpp:
-    return core::DeviceType::Ascend;
-  default:
-    return core::DeviceType::Cpu;
-  }
-}
-
 // Device the configured preprocessor needs; `algo` passed check().
 auto preprocess_device(const hrtc::AlgoParam& algo) -> core::DeviceType {
   const kitzoo::json::Reader reader{algo.config};
-  const auto section = preprocess_config(reader.raw().value("preprocess", kitzoo::json::Json::object()));
-  return device_type(section.get<preprocess::ImagePreprocessorParam>().device);
+  const auto section = core::preprocess_config(reader.raw().value("preprocess", kitzoo::json::Json::object()));
+  return core::device_type_of(section.get<preprocess::ImagePreprocessorParam>().device);
 }
 
 // Loads `algo.engine` on `context`, or on a new context when `context` is null.
@@ -115,7 +95,7 @@ auto check(const hrtc::AlgoParam& algo, bool builtin_postprocess) -> core::Probl
   core::check_json(config, {{"preprocess", empty}, {"postprocess", empty}}, "config", {}, problems);
   if (!problems.empty())
     return problems;
-  const auto preprocess = preprocess_config(config.value("preprocess", empty));
+  const auto preprocess = core::preprocess_config(config.value("preprocess", empty));
   const auto postprocess = config.value("postprocess", empty);
   core::check_param<preprocess::ImagePreprocessorParam>(preprocess, "preprocess", {}, problems);
   const auto type = postprocess.find("type");
@@ -126,40 +106,6 @@ auto check(const hrtc::AlgoParam& algo, bool builtin_postprocess) -> core::Probl
     problems.insert(problems.end(), found.begin(), found.end());
   }
   return problems;
-}
-
-auto is_planar(core::ImageFormat format) -> bool {
-  return format == core::ImageFormat::PlanarRgb || format == core::ImageFormat::PlanarBgr ||
-         format == core::ImageFormat::Gray;
-}
-
-auto is_yuv(core::ImageFormat format) -> bool {
-  return format == core::ImageFormat::Nv12 || format == core::ImageFormat::Nv21 || format == core::ImageFormat::Yu12 ||
-         format == core::ImageFormat::Yv12;
-}
-
-// With `host_engine`, buffers are written on the host and use its fast host memory when it offers one.
-auto make_buffers(const Vector<core::BufferProto>& protos, const engine::Engine* host_engine)
-    -> std::optional<core::Buffers> {
-  core::Buffers buffers;
-  for (const auto& proto : protos) {
-    SharedPtr<core::Buffer> buffer;
-    if (auto memory = host_engine != nullptr ? host_engine->create_host_memory() : nullptr) {
-      buffer = std::make_shared<core::Buffer>(std::move(memory), proto);
-      if (!buffer->valid()) {
-        KZ_LOG_WARN("ImageModel: engine host memory is unavailable; using the engine IO memory");
-        buffer.reset();
-      }
-    }
-    if (buffer == nullptr)
-      buffer = std::make_shared<core::Buffer>(proto);
-    if (!buffer->valid()) {
-      KZ_LOG_ERROR("ImageModel: cannot allocate engine IO");
-      return std::nullopt;
-    }
-    buffers.push_back(std::move(buffer));
-  }
-  return buffers;
 }
 
 auto read_algo(const kitzoo::json::Json& algo) -> std::optional<hrtc::AlgoParam> {
@@ -267,7 +213,7 @@ template <typename Result>
 auto ImageModel<Result>::build(const hrtc::AlgoParam& algo, const kitzoo::json::Json& config,
                                const PostprocessorFactory& factory, UniquePtr<engine::Engine> first) -> bool {
   context_->set_current();
-  preprocessor_param_ = preprocess_config(config.value("preprocess", kitzoo::json::Json::object()))
+  preprocessor_param_ = core::preprocess_config(config.value("preprocess", kitzoo::json::Json::object()))
                             .get<preprocess::ImagePreprocessorParam>();
   const auto preprocess_num = options_.preprocess;
   const auto engine_num = options_.engine;
@@ -314,7 +260,7 @@ auto ImageModel<Result>::build(const hrtc::AlgoParam& algo, const kitzoo::json::
 
   core::MemoryType input_memory = core::MemoryType::Cpu;
   for (std::size_t i = 0; i < preprocess_num + engine_num; ++i) {
-    auto buffers = make_buffers(engine.input_protos(), host_input_engine);
+    auto buffers = core::create_buffers(engine.input_protos(), host_input_engine);
     KZ_CHECK_RETURN(buffers && !buffers->empty(), false, "ImageModel: cannot allocate the inputs of algo {}",
                     algo.name);
     if (i == 0) {
@@ -338,7 +284,7 @@ auto ImageModel<Result>::build(const hrtc::AlgoParam& algo, const kitzoo::json::
     preprocessor_pool_.add(std::make_unique<UniquePtr<preprocess::ImagePreprocessor>>(std::move(preprocessor)));
   }
   for (std::size_t i = 0; i < engine_num + postprocess_num; ++i) {
-    auto buffers = make_buffers(engine.output_protos(), &engine);
+    auto buffers = core::create_buffers(engine.output_protos(), &engine);
     KZ_CHECK_RETURN(buffers.has_value(), false, "ImageModel: cannot allocate the outputs of algo {}", algo.name);
     output_pool_.add(std::make_unique<core::Buffers>(std::move(*buffers)));
   }
@@ -361,26 +307,7 @@ auto ImageModel<Result>::build(const hrtc::AlgoParam& algo, const kitzoo::json::
 
 template <typename Result>
 auto ImageModel<Result>::create_input_image(const core::Buffer& input) const -> std::optional<core::Image> {
-  const auto format = preprocessor_param_.dst_image_format;
-  const auto& shape = input.shape();
-  const auto nchw = input_layout_ == engine::DataLayout::Nchw;
-  if (shape.size() != 4 || shape[0] != 1 || (!is_yuv(format) && is_planar(format) != nchw)) {
-    KZ_LOG_ERROR("ImageModel: image input must be batch-1 4-D and match dst_image_format's layout");
-    return std::nullopt;
-  }
-  core::Size size = nchw ? core::Size{static_cast<int>(shape[3]), static_cast<int>(shape[2])}
-                         : core::Size{static_cast<int>(shape[2]), static_cast<int>(shape[1])};
-  if (is_yuv(format))
-    size.height = size.height * 2 / 3;
-  const auto& stride = input.stride();
-  core::Stride image_stride{stride[0]};
-  image_stride.insert(image_stride.end(), stride.begin() + 2, stride.end());
-  core::Image image(input.memory()->ref(), format, input.data_type(), size, image_stride);
-  if (!image.valid()) {
-    KZ_LOG_ERROR("ImageModel: the engine input does not fit a {}x{} image", size.width, size.height);
-    return std::nullopt;
-  }
-  return image;
+  return core::create_input_image(input, preprocessor_param_.dst_image_format, input_layout_);
 }
 
 template <typename Result>

@@ -95,6 +95,45 @@ TEST(RotatedTest, GeneralDecodesObb) {
       1U);
 }
 
+TEST(RotatedTest, YoloV5DecodesAnchoredObbAndValidatesConfig) {
+  // One 2x2 stride-8 head, 1 anchor, 2 classes -> 8 channels: x, y, w, h, theta, obj, cls0, cls1.
+  const auto output = proto(DataType::Float32, {1, 8, 2, 2});
+  hrt::test::FakeEngine engine({proto(DataType::Float32, {1, 3, 16, 16})}, {output});
+  const auto config = kitzoo::json::Json::parse(
+      R"({"class_num": 2, "anchors": [[10, 4]], "confidence_threshold": [0.5], "iou_threshold": [0.45]})");
+  auto postprocessor =
+      hrt::postprocess::create_postprocessor<hrt::postprocess::RotatedResultMap>("YoloV5Rotated", config, engine);
+  ASSERT_NE(postprocessor, nullptr);
+
+  // Put one high-confidence class-1 box at cell (x=1, y=1) with sigmoid(0)=0.5 ->
+  // cx = (0.5*2 - 0.5 + 1) * 8 = 12, cy = 12, w = (0.5*2)^2 * 10 = 10, h = 4, angle = 0.
+  hrt::Vector<float> values(8 * 4, -10.0F);
+  constexpr std::size_t kCell = 3; // y=1, x=1
+  values[0 * 4 + kCell] = 0.0F;    // x
+  values[1 * 4 + kCell] = 0.0F;    // y
+  values[2 * 4 + kCell] = 0.0F;    // w
+  values[3 * 4 + kCell] = 0.0F;    // h
+  values[4 * 4 + kCell] = 0.0F;    // theta -> 0 deg
+  values[5 * 4 + kCell] = 4.0F;    // objectness
+  values[6 * 4 + kCell] = -4.0F;   // class 0
+  values[7 * 4 + kCell] = 4.0F;    // class 1
+  hrt::postprocess::RotatedResultMap result;
+  ASSERT_TRUE(postprocessor->process(result, {hrt::test::create_buffer(output, values)}, hrt::test::identity(16, 16)));
+  EXPECT_FALSE(result.contains(0));
+  ASSERT_EQ(result.at(1).size(), 1U);
+  const auto& rect = result.at(1)[0].rect;
+  EXPECT_NEAR(rect.center.x, 12.0F, 1e-4F);
+  EXPECT_NEAR(rect.center.y, 12.0F, 1e-4F);
+  EXPECT_NEAR(rect.size.width, 10.0F, 1e-4F);
+  EXPECT_NEAR(rect.size.height, 4.0F, 1e-4F);
+  EXPECT_NEAR(rect.angle, 0.0F, 1e-4F);
+  EXPECT_GT(result.at(1)[0].score, 0.95F);
+
+  EXPECT_FALSE(
+      hrt::postprocess::check_postprocess_config("YoloV5Rotated", kitzoo::json::Json::parse(R"({"unknown": 1})"))
+          .empty());
+}
+
 TEST(RotatedTest, Yolo26ReadsDistancesAndRadians) {
   // One 2x2 stride-8 head: distances in cells, theta in radians, one class.
   const auto output = proto(DataType::Float32, {1, 6, 2, 2});

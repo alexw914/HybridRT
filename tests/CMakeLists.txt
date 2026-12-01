@@ -94,8 +94,10 @@ hybridrt_add_unit_test(ocr SOURCES postprocess/ocr_test.cpp DEPENDS hrt::hybridr
 hybridrt_add_unit_test(ocr_model SOURCES model/ocr_model_test.cpp DEPENDS hrt::hybridrt $<TARGET_NAME_IF_EXISTS:opencv_geometry>)
 hybridrt_enable_model_test(ocr_model)
 
+hybridrt_add_unit_test(image SOURCES core/image_test.cpp DEPENDS hrt::hybridrt)
 if(HRT_USE_CUDA)
-    hybridrt_add_unit_test(image SOURCES core/image_test.cpp DEPENDS hrt::hybridrt CUDA::cudart)
+    target_link_libraries(hybridrt_test_image PRIVATE CUDA::cudart)
+    target_compile_definitions(hybridrt_test_image PRIVATE HRT_USE_CUDA)
 endif()
 
 if(HRT_USE_ORT)
@@ -105,6 +107,14 @@ endif()
 
 if(HRT_USE_TENSORRT)
     hybridrt_add_unit_test(tensorrt_engine SOURCES engine/tensorrt_engine_test.cpp DEPENDS hrt::hybridrt CUDA::cudart)
+endif()
+
+if(HRT_USE_RKNN)
+    hybridrt_add_unit_test(rknn_engine SOURCES engine/rknn_engine_test.cpp DEPENDS hrt::hybridrt)
+endif()
+
+if(HRT_USE_CANN)
+    hybridrt_add_unit_test(cann_engine SOURCES engine/cann_engine_test.cpp DEPENDS hrt::hybridrt)
 endif()
 
 hybridrt_add_unit_test(detect SOURCES postprocess/detect_test.cpp DEPENDS hrt::hybridrt kitzoo::log)

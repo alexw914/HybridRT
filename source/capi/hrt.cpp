@@ -155,17 +155,6 @@ auto fail_logged(HrtStatus status, std::string_view fallback) -> HrtStatus {
   return fail(status, logged_error().empty() ? hrt::String{fallback} : logged_error());
 }
 
-auto device_type(hrt::preprocess::ImagePreprocessorType type) -> core::DeviceType {
-  switch (type) {
-  case hrt::preprocess::ImagePreprocessorType::Cuda:
-    return core::DeviceType::Cuda;
-  case hrt::preprocess::ImagePreprocessorType::Dvpp:
-    return core::DeviceType::Ascend;
-  default:
-    return core::DeviceType::Cpu;
-  }
-}
-
 // Whether ImageModel::create can load `algo.engine`: compiled in and whose
 // device, shared with the preprocessor, is usable. `algo` passed check_algo_config.
 auto check_engines(const hrt::hrtc::AlgoParam& algo) -> HrtStatus {
@@ -174,7 +163,7 @@ auto check_engines(const hrt::hrtc::AlgoParam& algo) -> HrtStatus {
   const auto preprocess = section.value("device", hrt::preprocess::ImagePreprocessorType::Auto);
   if (hrt::preprocess::ImagePreprocessor::create(preprocess) == nullptr)
     return fail(HRT_STATUS_UNAVAILABLE, "preprocess device of algo " + algo.name + " is not available in this build");
-  const auto preprocess_device = device_type(preprocess);
+  const auto preprocess_device = core::device_type_of(preprocess);
   const auto& param = algo.engine;
   if (!param.config.empty()) {
     const kitzoo::json::Reader config{param.config};

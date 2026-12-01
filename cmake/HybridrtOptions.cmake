@@ -15,6 +15,7 @@ option(HYBRIDRT_BUILD_RUST "Build the C API for the Rust crates and register the
 option(HYBRIDRT_BUILD_FLATC "Build flatc and the hrtc_schema regeneration target" OFF)
 option(HYBRIDRT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 option(HYBRIDRT_WITH_CUDA "Enable CUDA memory and image operators without TensorRT" OFF)
+option(HYBRIDRT_INSTALL "Generate install rules for libraries, headers and tools" ${HYBRIDRT_IS_TOP_LEVEL})
 
 if(HYBRIDRT_BUILD_PYTHON OR HYBRIDRT_BUILD_RUST)
     set(HYBRIDRT_BUILD_C_API ON)
