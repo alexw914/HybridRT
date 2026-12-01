@@ -551,6 +551,47 @@ TEST(ImagePreprocessorTest, ProcessesABatchLikeSingleCalls) {
   cv::setNumThreads(threads);
 }
 
+TEST(ImagePreprocessorTest, CudaConvertsGrayInputs) {
+  using namespace hrt::core;
+  using namespace hrt::preprocess;
+  auto cuda = ImagePreprocessor::create(ImagePreprocessorType::Cuda);
+  if (!cuda)
+    GTEST_SKIP() << "CUDA preprocessing unavailable";
+  auto cpu = ImagePreprocessor::create(ImagePreprocessorType::Cpu);
+  const Size src_size{64, 48};
+  constexpr std::size_t kPitch = 72; // Padded row stride.
+  hrt::Vector<std::uint8_t> pixels(static_cast<std::size_t>(src_size.height) * kPitch, 0);
+  for (int y = 0; y < src_size.height; ++y) {
+    for (int x = 0; x < src_size.width; ++x)
+      pixels[static_cast<std::size_t>(y) * kPitch + static_cast<std::size_t>(x)] =
+          static_cast<std::uint8_t>((x * 3 + y * 5) % 256);
+  }
+  auto src = Image::wrap(MemoryType::Cpu, pixels.data(), ImageFormat::Gray, src_size, DataType::Uint8, kPitch);
+  ASSERT_TRUE(src);
+  Image device(MemoryType::Cuda, ImageFormat::Gray, DataType::Uint8, src_size);
+  ASSERT_TRUE(Buffer::copy(*device.buffer(), *src->buffer(), CopyPolicy::AutoDstStride));
+
+  ImagePreprocessorParam param;
+  param.resize_type = ResizeType::LetterBox;
+  param.std = {255, 255, 255};
+  param.pad_value = {114, 114, 114};
+  const Rect crop{6, 4, 52, 40};
+  Image expected(MemoryType::Cpu, ImageFormat::PlanarRgb, DataType::Float32, {32, 32});
+  Image from_host(MemoryType::Cpu, ImageFormat::PlanarRgb, DataType::Float32, {32, 32});
+  Image from_device(MemoryType::Cpu, ImageFormat::PlanarRgb, DataType::Float32, {32, 32});
+  ASSERT_TRUE(cuda->supports(ImageOperation::Fused, from_host, *src));
+  ASSERT_TRUE(cpu->process(expected, *src, crop, param));
+  ASSERT_TRUE(cuda->process(from_host, *src, crop, param));
+  ASSERT_TRUE(cuda->process(from_device, device, crop, param));
+  const auto* want = static_cast<const float*>(expected.memory()->cpu());
+  const auto* host_got = static_cast<const float*>(from_host.memory()->cpu());
+  const auto* device_got = static_cast<const float*>(from_device.memory()->cpu());
+  for (std::size_t i = 0; i < 3 * 32 * 32; ++i) {
+    EXPECT_NEAR(host_got[i], want[i], 2.0F / 255.0F) << "host index " << i;
+    EXPECT_NEAR(device_got[i], want[i], 2.0F / 255.0F) << "device index " << i;
+  }
+}
+
 TEST(ImagePreprocessorTest, CudaStagesOnlyTheCroppedHostRegion) {
   using namespace hrt::core;
   using namespace hrt::preprocess;

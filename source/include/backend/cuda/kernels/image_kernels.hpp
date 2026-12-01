@@ -19,6 +19,7 @@ inline constexpr std::size_t kPreprocessParamsPerLaunch = 16;
 enum class InputFormat {
   Bgr,  // Interleaved uint8 BGR pixels.
   Rgb,  // Interleaved uint8 RGB pixels.
+  Gray, // Single-channel uint8 grayscale pixels.
   Nv12, // Y plane, then interleaved U and V at half resolution.
   Nv21, // Y plane, then interleaved V and U at half resolution.
   I420, // Y, U and V planes, the chroma ones at half resolution in half rows, as OpenCV reads them.

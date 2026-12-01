@@ -36,6 +36,8 @@ auto input_format(core::ImageFormat format) -> std::optional<backend::InputForma
     return backend::InputFormat::Bgr;
   case core::ImageFormat::InterRgb:
     return backend::InputFormat::Rgb;
+  case core::ImageFormat::Gray:
+    return backend::InputFormat::Gray;
   case core::ImageFormat::Nv12:
     return backend::InputFormat::Nv12;
   case core::ImageFormat::Nv21:
@@ -54,9 +56,10 @@ auto is_identity(const Array<float, 3>& mean, const Array<float, 3>& stddev) -> 
          std::all_of(stddev.begin(), stddev.end(), [](float v) -> bool { return v == 1.0F; });
 }
 
-// Bytes between rows: stride[2] for planar images, stride[1] for interleaved and YUV ones.
+// Bytes between rows: stride[2] for planar/gray images ({C, H, W}), stride[1] for interleaved and YUV ones.
 auto pitch(const core::Image& image) -> std::int64_t {
-  return static_cast<std::int64_t>(image.stride()[is_planar(image.format()) ? 2 : 1]);
+  return static_cast<std::int64_t>(
+      image.stride()[is_planar(image.format()) || image.format() == core::ImageFormat::Gray ? 2 : 1]);
 }
 
 auto at(const core::Image& image, std::initializer_list<std::int64_t> index, core::Stream* stream)
@@ -72,7 +75,8 @@ auto create_preprocess_param(const core::Image& dst, const ImageTransform& trans
   const auto& roi = transform.dst_roi;
   const auto& from = transform.src_roi;
   const auto source = input_format(src.format());
-  const auto* region = at(src, {from.y, from.x}, stream);
+  const auto* region = src.format() == core::ImageFormat::Gray ? at(src, {0, from.y, from.x}, stream)
+                                                               : at(src, {from.y, from.x}, stream);
   const auto base = dst.memory()->mutable_device(stream);
   if (!source || region == nullptr || base == 0 || roi.empty() || from.empty())
     return std::nullopt;
@@ -80,7 +84,8 @@ auto create_preprocess_param(const core::Image& dst, const ImageTransform& trans
   preprocess_param.source = *source;
   preprocess_param.src = region;
   preprocess_param.src_pitch = pitch(src);
-  if (*source != backend::InputFormat::Bgr && *source != backend::InputFormat::Rgb) {
+  if (*source != backend::InputFormat::Bgr && *source != backend::InputFormat::Rgb &&
+      *source != backend::InputFormat::Gray) {
     preprocess_param.chroma = at(src, {src.size().height}, stream);
     preprocess_param.origin_x = from.x;
     preprocess_param.origin_y = from.y;

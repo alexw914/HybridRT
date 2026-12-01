@@ -34,10 +34,15 @@ __device__ auto saturate(int value) -> int {
   return min(max(value, 0), 255);
 }
 
-// Pixel (x, y) of the source region: its channels for interleaved sources,
+// Pixel (x, y) of the source region: its channels for interleaved/gray sources,
 // BGR as OpenCV's cvtColor gives it for NV12 and NV21.
 __device__ auto fetch(const PreprocessParam& s, int x, int y, int (&out)[3]) -> void {
   const auto* row = s.src + static_cast<std::int64_t>(y) * s.src_pitch;
+  if (s.source == InputFormat::Gray) {
+    const int g = row[x];
+    out[0] = out[1] = out[2] = g;
+    return;
+  }
   if (s.source == InputFormat::Bgr || s.source == InputFormat::Rgb) {
     const auto* p = row + static_cast<std::int64_t>(x) * 3;
     out[0] = p[0];
