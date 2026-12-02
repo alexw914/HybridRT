@@ -25,7 +25,7 @@ Raw results: local `assets/test/benchmark_results/`. Optimization history: [perf
 | Inference SDK | ONNX Runtime 1.31.0 | ONNX Runtime 1.31.0, TensorRT 10.14.1.48 | rknpu2 / librknnrt 2.3.2 | ONNX Runtime 1.23.2, TensorRT 10.16.1.11 | ONNX Runtime 1.20.1 (CUDA EP) |
 | Device SDK | Metal | driver 591.74, CUDA 13.0.96 | librga 1.10.1 | driver 550.54.14, CUDA 12.4 | CUDA Toolkit 12.3.0, PPU driver 1.4.1-816bc0, SDK 2.1.0-a5f865 |
 | Affinity | none | none | A76 cores 4-7 | none; `CUDA_VISIBLE_DEVICES=0` | none; GPU 0 |
-| Pipeline | CPU / Metal → ORT CoreML | CUDA → TensorRT | RGA → RKNN | CUDA → TensorRT | CUDA → ORT CUDA (YOLOv8n) |
+| Pipeline | CPU / Metal → ORT CoreML | CUDA → TensorRT | RGA → RKNN | CUDA → TensorRT | CUDA → ORT CUDA |
 
 ## Preprocessing
 
@@ -177,10 +177,9 @@ RK3588 CPU, RKNN FP16 B1 versus native INT8 B1/B4/B8 (whole-batch ms):
   template exports as the other platforms, with CUDA preprocessing → ORT CUDA.
   Full `ImageModel::process_sync` includes CPU postprocessing. Eight callers share one
   model, pools 3/2/3, cycling the first 32 sorted COCO128 images. Five untimed calls per
-  caller; 3 repetitions with 4 s minimum time and 1.6 s warm-up. Detect, segment and
-  classify B4/B8 medians are reported below. All four B1 models and pose B4/B8 aborted
-  with exit 134 before producing benchmark timings, so those cells are unmeasured.
-  Raw successful results: `ppu810e_cuda_ort_pipeline.json` and `.log` in the local
+  caller; 3 repetitions with 4 s minimum time and 1.6 s warm-up. `PPU_SDK` is set to
+  the SDK root so cuDNN can compile its RTC GEMV kernels. All four models passed at
+  B1/B4/B8. Raw results: `ppu810e_cuda_ort_pipeline.json` and `.log` in the local
   results directory.
 - M5 Pro measured 2026-10-25: 24 cases × 3 repetitions. Raw results:
   `m5_pipeline.json`, `m5_pipeline.log`. DVPP → CANN is unmeasured.
@@ -219,10 +218,10 @@ RK3588 CPU, RKNN FP16 B1 versus native INT8 B1/B4/B8 (whole-batch ms):
 | RK3588 | RGA → RKNN | `yolov8n_segment` | 35.9 | 50.1 | 48.3 |
 | RK3588 | RGA → RKNN | `yolov8n_pose` | 41.0 | 57.5 | 56.5 |
 | RK3588 | RGA → RKNN | `yolov8n_classify` | 73.3 | 83.5 | 115.6 |
-| PPU ZW810E | CUDA → ORT CUDA | `yolov8n_detect` | — | 649.0 | 650.5 |
-| PPU ZW810E | CUDA → ORT CUDA | `yolov8n_segment` | — | 483.5 | 481.6 |
-| PPU ZW810E | CUDA → ORT CUDA | `yolov8n_pose` | — | — | — |
-| PPU ZW810E | CUDA → ORT CUDA | `yolov8n_classify` | — | 1290.1 | 1147.0 |
+| PPU ZW810E | CUDA → ORT CUDA | `yolov8n_detect` | 508.1 | 655.9 | 668.5 |
+| PPU ZW810E | CUDA → ORT CUDA | `yolov8n_segment` | 399.4 | 475.5 | 494.2 |
+| PPU ZW810E | CUDA → ORT CUDA | `yolov8n_pose` | 523.9 | 648.3 | 657.0 |
+| PPU ZW810E | CUDA → ORT CUDA | `yolov8n_classify` | 982.4 | 1196.2 | 1212.2 |
 
 M5 Pro batch scaling: an engine-only `hrt-model-bench` check of `yolov8n_detect`
 (30 warm-ups, 200 runs, mean; generated inputs, no preprocessing/postprocessing) measured
