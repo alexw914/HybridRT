@@ -48,7 +48,9 @@ auto prepare(benchmark::State& state, const kitzoo::json::Json& entry, const std
     inputs.push_back(std::make_shared<hrt::core::Buffer>(proto));
   for (const auto& proto : engine->output_protos())
     prepared.outputs.push_back(std::make_shared<hrt::core::Buffer>(proto));
-  const auto param = prepared.config["preprocess"].get<hrt::preprocess::ImagePreprocessorParam>();
+  const auto param = hrt::bench::preprocess_param(state, prepared.config["preprocess"]);
+  if (!param)
+    return std::nullopt;
   const auto& input = *inputs.front();
   const auto& shape = input.shape();
   auto* base = static_cast<std::byte*>(input.memory()->mutable_cpu());
@@ -65,7 +67,7 @@ auto prepare(benchmark::State& state, const kitzoo::json::Json& entry, const std
   hrt::preprocess::ImageTransform transform;
   transform.input_size = *size;
   if (!hrt::preprocess::calc_resize_position(transform.dst_roi, transform.src_roi, {0, 0, size->width, size->height},
-                                             source->rect(), source->size(), param)) {
+                                             source->rect(), source->size(), *param)) {
     state.SkipWithError("Invalid source mapping");
     return std::nullopt;
   }
@@ -75,8 +77,8 @@ auto prepare(benchmark::State& state, const kitzoo::json::Json& entry, const std
   for (std::int64_t i = 0; i < shape[0]; ++i) {
     auto sample =
         hrt::core::Image::wrap(hrt::core::MemoryType::Cpu, base + static_cast<std::size_t>(i) * input.stride()[1],
-                               param.dst_image_format, *size, input.data_type());
-    const auto transform = sample ? preprocessor->process(*sample, *source, {}, param) : std::nullopt;
+                               param->dst_image_format, *size, input.data_type());
+    const auto transform = sample ? preprocessor->process(*sample, *source, {}, *param) : std::nullopt;
     if (!transform) {
       state.SkipWithError("Preprocessing failed");
       return std::nullopt;

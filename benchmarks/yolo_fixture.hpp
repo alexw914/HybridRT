@@ -10,10 +10,13 @@
 
 #include <hrt/model/image_model.hpp>
 
+#include <benchmark/benchmark.h>
 #include <cstddef>
 #include <filesystem>
 #include <opencv2/imgcodecs.hpp>
 #include <string_view>
+
+#include "include/core/config.hpp"
 
 namespace hrt::bench {
 
@@ -60,6 +63,18 @@ inline auto template_entry(std::string_view name, Provider provider = Provider::
 inline auto algo_entry(std::size_t task, Provider provider = Provider::Cpu, bool need_model = true)
     -> kitzoo::json::Json {
   return task < kAlgos.size() ? template_entry(kAlgos.at(task), provider, need_model) : kitzoo::json::Json{};
+}
+
+inline auto preprocess_param(benchmark::State& state, const kitzoo::json::Json& config)
+    -> std::optional<preprocess::ImagePreprocessorParam> {
+  const auto section = core::preprocess_config(config);
+  core::Problems problems;
+  core::check_param<preprocess::ImagePreprocessorParam>(section, "preprocess", {}, problems);
+  if (!problems.empty()) {
+    state.SkipWithError(core::join(problems).c_str());
+    return std::nullopt;
+  }
+  return section.get<preprocess::ImagePreprocessorParam>();
 }
 
 inline auto read_image(std::string_view name) -> cv::Mat {

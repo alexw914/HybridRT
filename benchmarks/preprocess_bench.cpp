@@ -152,11 +152,14 @@ auto BM_Task(benchmark::State& state) -> void {
     state.SkipWithError("assets/test/images is missing");
     return;
   }
-  const auto param = entry["config"]["preprocess"].get<hrt::preprocess::ImagePreprocessorParam>();
-  hrt::core::Image target(hrt::core::MemoryType::Cpu, param.dst_image_format, hrt::core::DataType::Float32, {640, 480});
+  const auto param = hrt::bench::preprocess_param(state, entry["config"]["preprocess"]);
+  if (!param)
+    return;
+  hrt::core::Image target(hrt::core::MemoryType::Cpu, param->dst_image_format, hrt::core::DataType::Float32,
+                          {640, 480});
   auto processor = hrt::preprocess::ImagePreprocessor::create(hrt::preprocess::ImagePreprocessorType::Cpu);
   for (auto _ : state) {
-    if (!processor->process(target, *source, {}, param)) {
+    if (!processor->process(target, *source, {}, *param)) {
       state.SkipWithError("Preprocessing failed");
       break;
     }
@@ -177,13 +180,15 @@ auto BM_Ocr(benchmark::State& state) -> void {
     state.SkipWithError("assets/test/images/ocr_document.png is missing");
     return;
   }
-  const auto param = entry["config"]["preprocess"].get<hrt::preprocess::ImagePreprocessorParam>();
-  hrt::core::Image target(hrt::core::MemoryType::Cpu, param.dst_image_format, hrt::core::DataType::Float32,
+  const auto param = hrt::bench::preprocess_param(state, entry["config"]["preprocess"]);
+  if (!param)
+    return;
+  hrt::core::Image target(hrt::core::MemoryType::Cpu, param->dst_image_format, hrt::core::DataType::Float32,
                           stage == 0 ? hrt::core::Size{640, 640} : hrt::core::Size{320, 48});
   auto processor = hrt::preprocess::ImagePreprocessor::create(hrt::preprocess::ImagePreprocessorType::Cpu);
   for (auto _ : state) {
     const auto region = stage == 0 ? hrt::core::Rect{} : hrt::core::Rect{419, 16, 241, 50};
-    if (!processor->process(target, *source, region, param)) {
+    if (!processor->process(target, *source, region, *param)) {
       state.SkipWithError("Preprocessing failed");
       break;
     }

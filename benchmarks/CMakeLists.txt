@@ -12,6 +12,7 @@ function(hybridrt_add_benchmark name)
 
     set(bench_name hybridrt_bench_${name})
     add_executable(${bench_name} ${ARG_SOURCES})
+    target_include_directories(${bench_name} PRIVATE ${PROJECT_SOURCE_DIR}/source)
     target_link_libraries(${bench_name} PRIVATE benchmark::benchmark benchmark::benchmark_main ${ARG_DEPENDS})
     if(CMAKE_CROSSCOMPILING)
         target_compile_definitions(${bench_name} PRIVATE HRT_SOURCE_DIR=".")
