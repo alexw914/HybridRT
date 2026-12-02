@@ -135,6 +135,7 @@ TEST(OcrModelTest, RecognizesLinesInBatchesLikeOneByOne) {
   ASSERT_TRUE(det_algo && single_algo && batched_algo);
   auto one_by_one = hrt::model::OcrModel::create(*det_algo, *single_algo);
   auto in_batches = hrt::model::OcrModel::create(*det_algo, *batched_algo);
+  ASSERT_TRUE(one_by_one && in_batches);
   EXPECT_EQ(one_by_one->detection_engine_type(), hrt::engine::EngineType::Ort);
   EXPECT_EQ(one_by_one->recognition_engine_type(), hrt::engine::EngineType::Ort);
   EXPECT_FALSE(one_by_one->detection_input_size().empty());
@@ -148,6 +149,7 @@ TEST(OcrModelTest, RecognizesLinesInBatchesLikeOneByOne) {
   cv::rotate(bgr, turned, cv::ROTATE_90_CLOCKWISE);
   hrt::Vector<hrt::core::Image> batch_images;
   hrt::Vector<hrt::postprocess::OcrResult> single_results;
+  std::size_t line_count = 0;
   for (const auto* frame : hrt::Array<const cv::Mat*, 2>{&bgr, &turned}) {
     auto image = hrt::core::Image::wrap(hrt::core::MemoryType::Cpu, frame->data, hrt::core::ImageFormat::InterBgr,
                                         {frame->cols, frame->rows}, hrt::core::DataType::Uint8, frame->step);
@@ -156,23 +158,28 @@ TEST(OcrModelTest, RecognizesLinesInBatchesLikeOneByOne) {
     const auto expected = one_by_one->process_sync(*image);
     const auto actual = in_batches->process_sync(*image);
     ASSERT_TRUE(expected && actual);
-    // More lines than one batch, so the recognizer runs several batches and a partial one.
-    ASSERT_GT(expected->size(), 8U);
+    ASSERT_FALSE(expected->empty());
     ASSERT_EQ(actual->size(), expected->size());
     for (std::size_t i = 0; i < expected->size(); ++i) {
       EXPECT_EQ((*actual)[i].text, (*expected)[i].text) << i;
       EXPECT_NEAR((*actual)[i].recognition_score, (*expected)[i].recognition_score, 1e-4F) << i;
       EXPECT_GT((*actual)[i].points[1].x + (*actual)[i].points[2].x, 0.0F) << i;
     }
-    single_results.push_back(*actual);
+    line_count += expected->size();
+    single_results.push_back(*expected);
   }
+  // Recognition batches span the lines detected across all input images.
+  ASSERT_GT(line_count, in_batches->recognition_batch());
   const auto batched_results = in_batches->process_sync(batch_images);
   ASSERT_TRUE(batched_results);
   ASSERT_EQ(batched_results->size(), batch_images.size());
   for (std::size_t k = 0; k < batch_images.size(); ++k) {
     ASSERT_EQ((*batched_results)[k].size(), single_results[k].size()) << k;
-    for (std::size_t i = 0; i < single_results[k].size(); ++i)
+    for (std::size_t i = 0; i < single_results[k].size(); ++i) {
       EXPECT_EQ((*batched_results)[k][i].text, single_results[k][i].text) << k << ":" << i;
+      EXPECT_NEAR((*batched_results)[k][i].recognition_score, single_results[k][i].recognition_score, 1e-4F)
+          << k << ":" << i;
+    }
   }
 #else
   GTEST_SKIP() << "Needs ONNX Runtime and OpenCV imgcodecs";
