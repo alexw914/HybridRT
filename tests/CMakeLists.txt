@@ -106,7 +106,8 @@ if(HRT_USE_ORT)
 endif()
 
 if(HRT_USE_TENSORRT)
-    hybridrt_add_unit_test(tensorrt_engine SOURCES engine/tensorrt_engine_test.cpp DEPENDS hrt::hybridrt CUDA::cudart)
+    hybridrt_add_unit_test(tensorrt_engine SOURCES engine/tensorrt_engine_test.cpp
+        DEPENDS hrt::hybridrt TensorRT::nvinfer CUDA::cudart kitzoo::log)
 endif()
 
 if(HRT_USE_RKNN)

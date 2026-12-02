@@ -1,18 +1,29 @@
 // -----------------------------------------------------------------------------
 // HybridRT | C++20 Model Inference Framework
 // File: tests/engine/tensorrt_engine_test.cpp
-// Description: Tests the CUDA-pinned host memory offered by the TensorRT engine.
+// Description: Tests TensorRT configuration, pinned host memory and engine cloning.
 // -----------------------------------------------------------------------------
 
 #include <hrt/core/context.hpp>
 #include <hrt/core/memory.hpp>
 #include <hrt/engine/engine.hpp>
 
+#include <kitzoo/log/logger.hpp>
+
+#include <NvInfer.h>
 #include <algorithm>
 #include <cuda_runtime_api.h>
 #include <gtest/gtest.h>
 
 namespace {
+
+class TestLogger : public nvinfer1::ILogger {
+public:
+  void log(Severity severity, const char* message) noexcept override {
+    if (severity <= Severity::kERROR)
+      KZ_LOG_ERROR("tensorrt test: {}", message);
+  }
+};
 
 auto is_pinned(const void* host) -> bool {
   cudaPointerAttributes attributes{};
@@ -65,6 +76,74 @@ TEST(TensorrtEngineTest, RejectsInvalidConfigAndEmptyPlan) {
 
   param.config = R"({"unknown_option": true})";
   EXPECT_FALSE(engine->initialize(param));
+}
+
+TEST(TensorrtEngineTest, ClonesShareWeightsWithIndependentBindings) {
+  using namespace hrt::core;
+  auto context = Context::create(DeviceType::Cuda);
+  if (context == nullptr)
+    GTEST_SKIP() << "CUDA device is unavailable";
+  context->set_current();
+
+  TestLogger logger;
+  hrt::UniquePtr<nvinfer1::IBuilder> builder(nvinfer1::createInferBuilder(logger));
+  ASSERT_NE(builder, nullptr);
+#if NV_TENSORRT_MAJOR < 10
+  constexpr auto kNetworkFlags =
+      1U << static_cast<unsigned int>(nvinfer1::NetworkDefinitionCreationFlag::kEXPLICIT_BATCH);
+#else
+  constexpr auto kNetworkFlags = 0U;
+#endif
+  hrt::UniquePtr<nvinfer1::INetworkDefinition> network(builder->createNetworkV2(kNetworkFlags));
+  hrt::UniquePtr<nvinfer1::IBuilderConfig> config(builder->createBuilderConfig());
+  ASSERT_NE(network, nullptr);
+  ASSERT_NE(config, nullptr);
+  auto* input = network->addInput("input", nvinfer1::DataType::kFLOAT, nvinfer1::Dims4{1, 1, 2, 2});
+  ASSERT_NE(input, nullptr);
+  constexpr float kScale = 2.0F, kShift = 3.0F;
+  auto* scale = network->addScale(*input, nvinfer1::ScaleMode::kUNIFORM, {nvinfer1::DataType::kFLOAT, &kShift, 1},
+                                  {nvinfer1::DataType::kFLOAT, &kScale, 1}, {});
+  ASSERT_NE(scale, nullptr);
+  auto* output = scale->getOutput(0);
+  output->setName("output");
+  network->markOutput(*output);
+  hrt::UniquePtr<nvinfer1::IHostMemory> plan(builder->buildSerializedNetwork(*network, *config));
+  ASSERT_NE(plan, nullptr);
+
+  auto original = hrt::engine::Engine::create(hrt::engine::EngineType::TensorRt);
+  ASSERT_NE(original, nullptr);
+  EXPECT_EQ(original->clone(), nullptr);
+  const auto* bytes = static_cast<const std::uint8_t*>(plan->data());
+  ASSERT_TRUE(original->initialize({.engine_type = "trt",
+                                    .config = {},
+                                    .proto = {},
+                                    .data = std::make_shared<const hrt::hrtc::Bytes>(bytes, bytes + plan->size())}));
+  auto first = original->clone(), second = original->clone();
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  original.reset();
+
+  const auto first_stream = context->create_stream(), second_stream = context->create_stream();
+  ASSERT_NE(first_stream, nullptr);
+  ASSERT_NE(second_stream, nullptr);
+  auto first_input = std::make_shared<Buffer>(first->create_host_memory(), first->input_protos().front());
+  auto first_output = std::make_shared<Buffer>(first->create_host_memory(), first->output_protos().front());
+  auto second_input = std::make_shared<Buffer>(second->create_host_memory(), second->input_protos().front());
+  auto second_output = std::make_shared<Buffer>(second->create_host_memory(), second->output_protos().front());
+  ASSERT_TRUE(first->set_inputs({first_input}));
+  ASSERT_TRUE(first->set_outputs({first_output}));
+  ASSERT_TRUE(second->set_inputs({second_input}));
+  ASSERT_TRUE(second->set_outputs({second_output}));
+
+  std::fill_n(static_cast<float*>(first_input->memory()->mutable_cpu()), 4, 1.0F);
+  std::fill_n(static_cast<float*>(second_input->memory()->mutable_cpu()), 4, 4.0F);
+  ASSERT_TRUE(first->inference(first_stream.get()));
+  const auto* first_values = static_cast<const float*>(first_output->memory()->cpu());
+  EXPECT_TRUE(std::all_of(first_values, first_values + 4, [](float value) { return value == 5.0F; }));
+  first.reset();
+  ASSERT_TRUE(second->inference(second_stream.get()));
+  const auto* second_values = static_cast<const float*>(second_output->memory()->cpu());
+  EXPECT_TRUE(std::all_of(second_values, second_values + 4, [](float value) { return value == 11.0F; }));
 }
 
 } // namespace
