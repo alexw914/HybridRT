@@ -12,8 +12,10 @@
 
 #include <NvInfer.h>
 #include <algorithm>
+#include <barrier>
 #include <cuda_runtime_api.h>
 #include <gtest/gtest.h>
+#include <thread>
 
 namespace {
 
@@ -135,12 +137,33 @@ TEST(TensorrtEngineTest, ClonesShareWeightsWithIndependentBindings) {
   ASSERT_TRUE(second->set_inputs({second_input}));
   ASSERT_TRUE(second->set_outputs({second_output}));
 
-  std::fill_n(static_cast<float*>(first_input->memory()->mutable_cpu()), 4, 1.0F);
-  std::fill_n(static_cast<float*>(second_input->memory()->mutable_cpu()), 4, 4.0F);
-  ASSERT_TRUE(first->inference(first_stream.get()));
-  const auto* first_values = static_cast<const float*>(first_output->memory()->cpu());
-  EXPECT_TRUE(std::all_of(first_values, first_values + 4, [](float value) { return value == 5.0F; }));
+  std::barrier start(2);
+  bool first_ok = true, second_ok = true;
+  auto run = [&](hrt::engine::Engine& engine, Stream& stream, Buffer& in, Buffer& out, float offset, bool& ok) {
+    context->set_current();
+    for (int i = 0; i < 100; ++i) {
+      const float value = offset + static_cast<float>(i);
+      std::fill_n(static_cast<float*>(in.memory()->mutable_cpu()), 4, value);
+      start.arrive_and_wait();
+      if (!engine.inference(&stream)) {
+        ok = false;
+      } else {
+        const auto* values = static_cast<const float*>(out.memory()->cpu());
+        if (!std::all_of(values, values + 4, [value](float result) { return result == value * 2.0F + 3.0F; }))
+          ok = false;
+      }
+    }
+  };
+  std::thread first_thread(run, std::ref(*first), std::ref(*first_stream), std::ref(*first_input),
+                           std::ref(*first_output), 1.0F, std::ref(first_ok));
+  std::thread second_thread(run, std::ref(*second), std::ref(*second_stream), std::ref(*second_input),
+                            std::ref(*second_output), 1000.0F, std::ref(second_ok));
+  first_thread.join();
+  second_thread.join();
+  EXPECT_TRUE(first_ok);
+  EXPECT_TRUE(second_ok);
   first.reset();
+  std::fill_n(static_cast<float*>(second_input->memory()->mutable_cpu()), 4, 4.0F);
   ASSERT_TRUE(second->inference(second_stream.get()));
   const auto* second_values = static_cast<const float*>(second_output->memory()->cpu());
   EXPECT_TRUE(std::all_of(second_values, second_values + 4, [](float value) { return value == 11.0F; }));
