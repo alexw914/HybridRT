@@ -21,7 +21,6 @@
 #include <optional>
 #include <span>
 #include <string_view>
-#include <type_traits>
 
 namespace hrt::model {
 
@@ -133,23 +132,20 @@ public:
   KZ_NODISCARD auto output_protos() const -> const Vector<core::BufferProto>& { return output_protos_; }
 
 private:
+  // `context` may be null for a new one.
+  static auto create(const hrtc::AlgoParam& algo, SharedPtr<core::Context> context, const ImageModelOptions& options,
+                     const PostprocessorFactory& factory, bool needs_context) -> UniquePtr<ImageModel>;
+
   ImageModel(SharedPtr<core::Context> context, const ImageModelOptions& options);
 
   auto build(const hrtc::AlgoParam& algo, const kitzoo::json::Json& config, const PostprocessorFactory& factory,
              UniquePtr<engine::Engine> first) -> bool;
 
-  template <bool Single>
-  auto run(std::span<const core::Image> srcs, std::span<const core::Rect> src_rects)
-      -> std::optional<std::conditional_t<Single, Result, Vector<Result>>>;
+  auto run(std::span<const core::Image> srcs, std::span<const core::Rect> src_rects) -> std::optional<Vector<Result>>;
 
   // Runs at most batch() images as one engine call and appends their results.
   auto run_batch(std::span<const core::Image> srcs, std::span<const core::Rect> src_rects, core::Stream* stream,
                  Vector<Result>& results) -> bool;
-
-  KZ_NODISCARD auto create_input_image(const core::Buffer& input) const -> std::optional<core::Image>;
-
-  // Image view of sample `index` of the engine input `input`.
-  KZ_NODISCARD auto input_image(const core::Buffers& input, std::size_t index) const -> std::optional<core::Image>;
 
   SharedPtr<core::Context> context_;
   ImageModelOptions options_;

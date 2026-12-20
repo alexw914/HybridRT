@@ -22,13 +22,6 @@ namespace {
 
 constexpr std::size_t kMaxStageNum = 64;
 
-auto check_options(const ImageModelOptions& options, std::string_view algo) -> bool {
-  for (const auto num : {options.preprocess, options.engine, options.postprocess})
-    KZ_CHECK_RETURN(num >= 1 && num <= kMaxStageNum, false, "ImageModel: stage counts of algo {} must be in [1, {}]",
-                    algo, kMaxStageNum);
-  return true;
-}
-
 // nullptr when the backend is not compiled in or the model does not load.
 auto load_engine(const hrtc::EngineParam& param) -> UniquePtr<engine::Engine> {
   auto engine = engine::Engine::create(engine::engine_type_from(param.engine_type));
@@ -37,50 +30,29 @@ auto load_engine(const hrtc::EngineParam& param) -> UniquePtr<engine::Engine> {
   return engine;
 }
 
-struct LoadedEngine {
-  SharedPtr<core::Context> context;
-  UniquePtr<engine::Engine> engine;
-};
-
-// Device the configured preprocessor needs; `algo` passed check().
-auto preprocess_device(const hrtc::AlgoParam& algo) -> core::DeviceType {
-  const kitzoo::json::Reader reader{algo.config};
-  const auto section = core::preprocess_config(reader.raw().value("preprocess", kitzoo::json::Json::object()));
-  return core::device_type_of(section.get<preprocess::ImagePreprocessorParam>().device);
-}
-
-// Loads `algo.engine` on `context`, or on a new context when `context` is null.
-// The context serves both the engine and the preprocessor: a device engine fixes
-// it, a CPU engine takes the preprocessor's device, and both on the CPU get a
-// CPU context.
-auto load_for_algo(const hrtc::AlgoParam& algo, core::DeviceType preprocess_device,
-                   const SharedPtr<core::Context>& context) -> std::optional<LoadedEngine> {
-  const auto& param = algo.engine;
-  const auto type = engine::engine_type_from(param.engine_type);
-  if (type == engine::EngineType::Unknown)
-    return std::nullopt;
+// Picks the context serving both the engine and the preprocessor: a device
+// engine fixes it, a CPU engine takes the preprocessor's device, and both on
+// the CPU get a CPU context. Uses `context` when given, else creates one.
+auto engine_context(const hrtc::AlgoParam& algo, core::DeviceType preprocess_device, SharedPtr<core::Context> context)
+    -> SharedPtr<core::Context> {
+  const auto type = engine::engine_type_from(algo.engine.engine_type);
+  KZ_CHECK_RETURN(type != engine::EngineType::Unknown, nullptr, "ImageModel: unknown engine {} in algo {}",
+                  algo.engine.engine_type, algo.name);
   const auto engine_device = engine::device_type_of(type);
-  if (engine_device != core::DeviceType::Cpu && preprocess_device != core::DeviceType::Cpu &&
-      engine_device != preprocess_device) {
-    KZ_LOG_ERROR("ImageModel: {} of algo {} and the preprocessor need different devices", param.engine_type, algo.name);
-    return std::nullopt;
-  }
+  KZ_CHECK_RETURN(engine_device == core::DeviceType::Cpu || preprocess_device == core::DeviceType::Cpu ||
+                      engine_device == preprocess_device,
+                  nullptr, "ImageModel: {} of algo {} and the preprocessor need different devices",
+                  algo.engine.engine_type, algo.name);
   const auto device = engine_device != core::DeviceType::Cpu ? engine_device : preprocess_device;
-  SharedPtr<core::Context> target = context;
-  if (target == nullptr) {
-    target = core::Context::create(device);
-    if (target == nullptr) {
-      KZ_LOG_ERROR("ImageModel: device of {} in algo {} is not available", param.engine_type, algo.name);
-      return std::nullopt;
-    }
-  } else if (device != core::DeviceType::Cpu && device != target->device_type()) {
-    return std::nullopt;
+  if (context == nullptr) {
+    context = core::Context::create(device);
+    KZ_CHECK_RETURN(context != nullptr, nullptr, "ImageModel: device of {} in algo {} is not available",
+                    algo.engine.engine_type, algo.name);
+    return context;
   }
-  target->set_current();
-  auto engine = load_engine(param);
-  if (engine == nullptr)
-    return std::nullopt;
-  return LoadedEngine{std::move(target), std::move(engine)};
+  KZ_CHECK_RETURN(device == core::DeviceType::Cpu || device == context->device_type(), nullptr,
+                  "ImageModel: algo {} does not run on the given context", algo.name);
+  return context;
 }
 
 // Problems in the config of `algo`; the "postprocess" keys besides type are
@@ -108,10 +80,31 @@ auto check(const hrtc::AlgoParam& algo, bool builtin_postprocess) -> core::Probl
   return problems;
 }
 
-auto read_algo(const kitzoo::json::Json& algo) -> std::optional<hrtc::AlgoParam> {
-  auto param = hrtc::load_algo(algo);
-  KZ_CHECK_RETURN(param.has_value(), std::nullopt, "ImageModel: cannot read the algo JSON");
-  return param;
+// Views of the first `count` samples of a batch-`batch` input, made per call as
+// they mark the host or device side written; a batch of 1 keeps the engine's
+// own input memory, as RGA and VPC write it directly.
+auto batch_images(const core::Buffers& inputs, std::size_t batch, std::size_t count, core::ImageFormat format,
+                  engine::DataLayout layout) -> std::optional<Vector<core::Image>> {
+  Vector<core::Image> images;
+  images.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto sample = batch == 1 ? inputs.front() : core::batch_sample(*inputs.front(), i, true);
+    auto image = sample != nullptr ? core::create_input_image(*sample, format, layout) : std::nullopt;
+    if (!image)
+      return std::nullopt;
+    images.push_back(std::move(*image));
+  }
+  return images;
+}
+
+// TensorRT and CANN already synchronize `stream` after copying host outputs;
+// the other backends may leave work on it.
+auto infer(engine::Engine& engine, engine::EngineType type, const core::Buffers& inputs, const core::Buffers& outputs,
+           core::Stream* stream) -> bool {
+  const auto ran = engine.set_inputs(inputs) && engine.set_outputs(outputs) && engine.inference(stream);
+  if (!ran || (type != engine::EngineType::TensorRt && type != engine::EngineType::Cann))
+    stream->synchronize();
+  return ran;
 }
 
 } // namespace
@@ -149,6 +142,64 @@ auto check_algo_config(const hrtc::AlgoParam& algo) -> Vector<String> {
 }
 
 template <typename Result>
+auto ImageModel<Result>::create(const hrtc::AlgoParam& algo, SharedPtr<core::Context> context,
+                                const ImageModelOptions& options, const PostprocessorFactory& factory)
+    -> UniquePtr<ImageModel> {
+  return create(algo, std::move(context), options, factory, true);
+}
+
+template <typename Result>
+auto ImageModel<Result>::create(const hrtc::AlgoParam& algo, const ImageModelOptions& options,
+                                const PostprocessorFactory& factory) -> UniquePtr<ImageModel> {
+  return create(algo, nullptr, options, factory, false);
+}
+
+template <typename Result>
+auto ImageModel<Result>::create(const kitzoo::json::Json& algo, SharedPtr<core::Context> context,
+                                const ImageModelOptions& options, const PostprocessorFactory& factory)
+    -> UniquePtr<ImageModel> {
+  const auto param = hrtc::load_algo(algo);
+  KZ_CHECK_RETURN(param.has_value(), nullptr, "ImageModel: cannot read the algo JSON");
+  return create(*param, std::move(context), options, factory);
+}
+
+template <typename Result>
+auto ImageModel<Result>::create(const kitzoo::json::Json& algo, const ImageModelOptions& options,
+                                const PostprocessorFactory& factory) -> UniquePtr<ImageModel> {
+  const auto param = hrtc::load_algo(algo);
+  KZ_CHECK_RETURN(param.has_value(), nullptr, "ImageModel: cannot read the algo JSON");
+  return create(*param, options, factory);
+}
+
+template <typename Result>
+auto ImageModel<Result>::create(const hrtc::AlgoParam& algo, SharedPtr<core::Context> context,
+                                const ImageModelOptions& options, const PostprocessorFactory& factory,
+                                bool needs_context) -> UniquePtr<ImageModel> {
+  KZ_CHECK_RETURN(!needs_context || context != nullptr, nullptr, "ImageModel: algo {} needs a context", algo.name);
+  for (const auto num : {options.preprocess, options.engine, options.postprocess})
+    KZ_CHECK_RETURN(num >= 1 && num <= kMaxStageNum, nullptr, "ImageModel: stage counts of algo {} must be in [1, {}]",
+                    algo.name, kMaxStageNum);
+  const auto problems = check(algo, !factory);
+  KZ_CHECK_RETURN(problems.empty(), nullptr, "ImageModel: invalid config of algo {}: {}", algo.name,
+                  core::join(problems));
+  const kitzoo::json::Reader reader{algo.config};
+  const auto& config = reader.raw();
+  const auto pre_param = core::preprocess_config(config.value("preprocess", kitzoo::json::Json::object()))
+                             .get<preprocess::ImagePreprocessorParam>();
+  context = engine_context(algo, core::device_type_of(pre_param.device), std::move(context));
+  if (context == nullptr)
+    return nullptr;
+  context->set_current();
+  auto engine = load_engine(algo.engine);
+  KZ_CHECK_RETURN(engine != nullptr, nullptr, "ImageModel: engine of algo {} does not load in this build", algo.name);
+  UniquePtr<ImageModel> model(new ImageModel(std::move(context), options));
+  model->preprocessor_param_ = pre_param;
+  if (!model->build(algo, config, factory, std::move(engine)))
+    return nullptr;
+  return model;
+}
+
+template <typename Result>
 ImageModel<Result>::ImageModel(SharedPtr<core::Context> context, const ImageModelOptions& options)
     : context_(std::move(context)), options_(options) {}
 
@@ -159,66 +210,43 @@ ImageModel<Result>::~ImageModel() {
 }
 
 template <typename Result>
-auto ImageModel<Result>::create(const hrtc::AlgoParam& algo, SharedPtr<core::Context> context,
-                                const ImageModelOptions& options, const PostprocessorFactory& factory)
-    -> UniquePtr<ImageModel> {
-  KZ_CHECK_RETURN(context != nullptr, nullptr, "ImageModel: algo {} needs a context", algo.name);
-  if (!check_options(options, algo.name))
-    return nullptr;
-  const auto problems = check(algo, !factory);
-  KZ_CHECK_RETURN(problems.empty(), nullptr, "ImageModel: invalid config of algo {}: {}", algo.name,
-                  core::join(problems));
-  auto loaded = load_for_algo(algo, preprocess_device(algo), context);
-  KZ_CHECK_RETURN(loaded.has_value(), nullptr,
-                  "ImageModel: engine of algo {} does not run on this context in this build", algo.name);
-  UniquePtr<ImageModel> model(new ImageModel(std::move(loaded->context), options));
-  if (!model->build(algo, kitzoo::json::Reader{algo.config}.raw(), factory, std::move(loaded->engine)))
-    return nullptr;
-  return model;
+auto ImageModel<Result>::process_sync(const core::Image& src, const core::Rect& src_rect) -> std::optional<Result> {
+  auto results = run({&src, 1}, {&src_rect, 1});
+  if (!results)
+    return std::nullopt;
+  return std::move(results->front());
 }
 
 template <typename Result>
-auto ImageModel<Result>::create(const hrtc::AlgoParam& algo, const ImageModelOptions& options,
-                                const PostprocessorFactory& factory) -> UniquePtr<ImageModel> {
-  if (!check_options(options, algo.name))
-    return nullptr;
-  const auto problems = check(algo, !factory);
-  KZ_CHECK_RETURN(problems.empty(), nullptr, "ImageModel: invalid config of algo {}: {}", algo.name,
-                  core::join(problems));
-  auto loaded = load_for_algo(algo, preprocess_device(algo), nullptr);
-  KZ_CHECK_RETURN(loaded.has_value(), nullptr,
-                  "ImageModel: engine of algo {} does not run on this machine in this build", algo.name);
-  UniquePtr<ImageModel> model(new ImageModel(std::move(loaded->context), options));
-  if (!model->build(algo, kitzoo::json::Reader{algo.config}.raw(), factory, std::move(loaded->engine)))
-    return nullptr;
-  return model;
+auto ImageModel<Result>::process_sync(const Vector<core::Image>& srcs, const Vector<core::Rect>& src_rects)
+    -> std::optional<Vector<Result>> {
+  return run(srcs, src_rects);
 }
 
 template <typename Result>
-auto ImageModel<Result>::create(const kitzoo::json::Json& algo, SharedPtr<core::Context> context,
-                                const ImageModelOptions& options, const PostprocessorFactory& factory)
-    -> UniquePtr<ImageModel> {
-  const auto param = read_algo(algo);
-  return param ? create(*param, std::move(context), options, factory) : nullptr;
-}
-
-template <typename Result>
-auto ImageModel<Result>::create(const kitzoo::json::Json& algo, const ImageModelOptions& options,
-                                const PostprocessorFactory& factory) -> UniquePtr<ImageModel> {
-  const auto param = read_algo(algo);
-  return param ? create(*param, options, factory) : nullptr;
+auto ImageModel<Result>::warmup(std::size_t runs) -> bool {
+  if (runs == 0)
+    return true;
+  context_->set_current();
+  const auto stream = stream_pool_.acquire();
+  const auto input = input_pool_.acquire();
+  const auto output = output_pool_.acquire();
+  Vector<decltype(engine_pool_.acquire())> engines;
+  engines.reserve(options_.engine);
+  for (std::size_t i = 0; i < options_.engine; ++i)
+    engines.push_back(engine_pool_.acquire());
+  for (auto& engine : engines) {
+    for (std::size_t r = 0; r < runs; ++r) {
+      if (!infer(**engine, engine_type_, *input, *output, stream->get()))
+        return false;
+    }
+  }
+  return true;
 }
 
 template <typename Result>
 auto ImageModel<Result>::build(const hrtc::AlgoParam& algo, const kitzoo::json::Json& config,
                                const PostprocessorFactory& factory, UniquePtr<engine::Engine> first) -> bool {
-  context_->set_current();
-  preprocessor_param_ = core::preprocess_config(config.value("preprocess", kitzoo::json::Json::object()))
-                            .get<preprocess::ImagePreprocessorParam>();
-  const auto preprocess_num = options_.preprocess;
-  const auto engine_num = options_.engine;
-  const auto postprocess_num = options_.postprocess;
-
   const auto& engine = *first;
   algo_name_ = algo.name;
   engine_type_ = engine::engine_type_from(algo.engine.engine_type);
@@ -228,8 +256,20 @@ auto ImageModel<Result>::build(const hrtc::AlgoParam& algo, const kitzoo::json::
   input_protos_ = engine.input_protos();
   output_protos_ = engine.output_protos();
 
+  // A batch above 1 has every input sample viewed in place and decoded from
+  // the same sample of every output.
+  KZ_CHECK_RETURN(input_protos_.size() == 1 && !input_protos_.front().shape.empty() &&
+                      input_protos_.front().shape[0] >= 1,
+                  false, "ImageModel: algo {} needs one image input with a static batch", algo.name);
+  batch_ = static_cast<std::size_t>(input_protos_.front().shape[0]);
+  for (const auto& output : output_protos_) {
+    KZ_CHECK_RETURN(batch_ == 1 || (!output.shape.empty() && output.shape[0] == input_protos_.front().shape[0]), false,
+                    "ImageModel: every output of algo {} needs the input batch {} as its leading dim", algo.name,
+                    batch_);
+  }
+
   const auto postprocess_config = config.value("postprocess", kitzoo::json::Json::object());
-  for (std::size_t i = 0; i < postprocess_num; ++i) {
+  for (std::size_t i = 0; i < options_.postprocess; ++i) {
     auto postprocessor = factory ? factory(postprocess_config, engine)
                                  : postprocess::create_postprocessor<Result>(
                                        postprocess_config["type"].get_ref<const String&>(), postprocess_config, engine);
@@ -240,61 +280,49 @@ auto ImageModel<Result>::build(const hrtc::AlgoParam& algo, const kitzoo::json::
   // An input set is held from preprocessing through inference, an output set
   // from inference through postprocessing, and a stream for the whole call;
   // a call above the batch runs its batches one after another.
+  const auto input_num = options_.preprocess + options_.engine;
+  const auto output_num = options_.engine + options_.postprocess;
+  const auto stream_num = options_.preprocess + options_.engine + options_.postprocess;
   // Outputs are read on the host; inputs are written there only by the CPU
   // preprocessor (Auto follows the engine's input memory).
   const auto* host_input_engine =
       preprocessor_param_.device == preprocess::ImagePreprocessorType::Cpu ? &engine : nullptr;
-  // A batch above 1 has every input sample viewed in place and decoded from
-  // the same sample of every output.
-  const auto& inputs = engine.input_protos();
-  KZ_CHECK_RETURN(inputs.size() == 1 && !inputs.front().shape.empty() && inputs.front().shape[0] >= 1, false,
-                  "ImageModel: algo {} needs one image input with a static batch", algo.name);
-  batch_ = static_cast<std::size_t>(inputs.front().shape[0]);
-  if (batch_ > 1) {
-    for (const auto& output : engine.output_protos()) {
-      KZ_CHECK_RETURN(!output.shape.empty() && output.shape[0] == inputs.front().shape[0], false,
-                      "ImageModel: every output of algo {} needs the input batch {} as its leading dim", algo.name,
-                      batch_);
-    }
-  }
-
-  core::MemoryType input_memory = core::MemoryType::Cpu;
-  for (std::size_t i = 0; i < preprocess_num + engine_num; ++i) {
-    auto buffers = core::create_buffers(engine.input_protos(), host_input_engine);
+  auto input_memory = core::MemoryType::Cpu;
+  for (std::size_t i = 0; i < input_num; ++i) {
+    auto buffers = core::create_buffers(input_protos_, host_input_engine);
     KZ_CHECK_RETURN(buffers && !buffers->empty(), false, "ImageModel: cannot allocate the inputs of algo {}",
                     algo.name);
-    if (i == 0) {
-      const auto probe = input_image(*buffers, 0);
-      KZ_CHECK_RETURN(probe.has_value(), false,
-                      "ImageModel: the engine input of algo {} does not fit the preprocess config", algo.name);
-      input_size_ = probe->size();
-      input_memory = buffers->front()->memory_type();
-    }
+    const auto probe = batch_images(*buffers, batch_, 1, preprocessor_param_.dst_image_format, input_layout_);
+    KZ_CHECK_RETURN(probe.has_value(), false,
+                    "ImageModel: the engine input of algo {} does not fit the preprocess config", algo.name);
+    input_size_ = probe->front().size();
+    input_memory = buffers->front()->memory_type();
     input_pool_.add(std::make_unique<core::Buffers>(std::move(*buffers)));
   }
+  for (std::size_t i = 0; i < output_num; ++i) {
+    auto buffers = core::create_buffers(output_protos_, &engine);
+    KZ_CHECK_RETURN(buffers.has_value(), false, "ImageModel: cannot allocate the outputs of algo {}", algo.name);
+    output_pool_.add(std::make_unique<core::Buffers>(std::move(*buffers)));
+  }
+  for (std::size_t i = 0; i < stream_num; ++i) {
+    auto stream = context_->create_stream();
+    KZ_CHECK_RETURN(stream != nullptr, false, "ImageModel: cannot create stream for algo {}", algo.name);
+    stream_pool_.add(std::make_unique<UniquePtr<core::Stream>>(std::move(stream)));
+  }
+
   // VPC addresses whole DVPP buffers; samples at an offset are not verified.
   KZ_CHECK_RETURN(batch_ == 1 || (input_memory != core::MemoryType::Dvpp &&
                                   preprocessor_param_.device != preprocess::ImagePreprocessorType::Dvpp),
                   false, "ImageModel: the dvpp preprocessor of algo {} supports only a batch of 1", algo.name);
-  for (std::size_t i = 0; i < preprocess_num; ++i) {
+  for (std::size_t i = 0; i < options_.preprocess; ++i) {
     auto preprocessor = preprocess::ImagePreprocessor::create(preprocessor_param_.device, input_memory);
     KZ_CHECK_RETURN(preprocessor != nullptr, false,
                     "ImageModel: preprocess device of algo {} is not available in this build", algo.name);
     preprocessor_type_ = preprocessor->type();
     preprocessor_pool_.add(std::make_unique<UniquePtr<preprocess::ImagePreprocessor>>(std::move(preprocessor)));
   }
-  for (std::size_t i = 0; i < engine_num + postprocess_num; ++i) {
-    auto buffers = core::create_buffers(engine.output_protos(), &engine);
-    KZ_CHECK_RETURN(buffers.has_value(), false, "ImageModel: cannot allocate the outputs of algo {}", algo.name);
-    output_pool_.add(std::make_unique<core::Buffers>(std::move(*buffers)));
-  }
-  for (std::size_t i = 0; i < preprocess_num + engine_num + postprocess_num; ++i) {
-    auto stream = context_->create_stream();
-    KZ_CHECK_RETURN(stream != nullptr, false, "ImageModel: cannot create stream for algo {}", algo.name);
-    stream_pool_.add(std::make_unique<UniquePtr<core::Stream>>(std::move(stream)));
-  }
 
-  for (std::size_t i = 1; i < engine_num; ++i) {
+  for (std::size_t i = 1; i < options_.engine; ++i) {
     auto extra = first->clone();
     if (extra == nullptr)
       extra = load_engine(algo.engine);
@@ -306,64 +334,8 @@ auto ImageModel<Result>::build(const hrtc::AlgoParam& algo, const kitzoo::json::
 }
 
 template <typename Result>
-auto ImageModel<Result>::create_input_image(const core::Buffer& input) const -> std::optional<core::Image> {
-  return core::create_input_image(input, preprocessor_param_.dst_image_format, input_layout_);
-}
-
-template <typename Result>
-auto ImageModel<Result>::input_image(const core::Buffers& input, std::size_t index) const
-    -> std::optional<core::Image> {
-  // A batch of 1 keeps the engine's own input memory, as RGA and VPC write it directly.
-  if (batch_ == 1)
-    return create_input_image(*input.front());
-  const auto sample = core::batch_sample(*input.front(), index, true);
-  if (sample == nullptr)
-    return std::nullopt;
-  return create_input_image(*sample);
-}
-
-template <typename Result>
-auto ImageModel<Result>::process_sync(const core::Image& src, const core::Rect& src_rect) -> std::optional<Result> {
-  return run<true>({&src, 1}, {&src_rect, 1});
-}
-
-template <typename Result>
-auto ImageModel<Result>::process_sync(const Vector<core::Image>& srcs, const Vector<core::Rect>& src_rects)
-    -> std::optional<Vector<Result>> {
-  return run<false>(srcs, src_rects);
-}
-
-template <typename Result>
-auto ImageModel<Result>::warmup(std::size_t runs) -> bool {
-  if (runs == 0)
-    return true;
-  context_->set_current();
-  auto stream_slot = stream_pool_.acquire();
-  auto* stream = stream_slot->get();
-  const auto input = input_pool_.acquire();
-  const auto output = output_pool_.acquire();
-  Vector<decltype(engine_pool_.acquire())> engines;
-  engines.reserve(options_.engine);
-  for (std::size_t i = 0; i < options_.engine; ++i)
-    engines.push_back(engine_pool_.acquire());
-  for (auto& engine : engines) {
-    if (!(*engine)->set_inputs(*input) || !(*engine)->set_outputs(*output))
-      return false;
-    for (std::size_t r = 0; r < runs; ++r) {
-      const auto ok = (*engine)->inference(stream);
-      if (!ok || (engine_type_ != engine::EngineType::TensorRt && engine_type_ != engine::EngineType::Cann))
-        stream->synchronize();
-      if (!ok)
-        return false;
-    }
-  }
-  return true;
-}
-
-template <typename Result>
-template <bool Single>
 auto ImageModel<Result>::run(std::span<const core::Image> srcs, std::span<const core::Rect> src_rects)
-    -> std::optional<std::conditional_t<Single, Result, Vector<Result>>> {
+    -> std::optional<Vector<Result>> {
   KZ_CHECK_RETURN(!srcs.empty(), std::nullopt, "ImageModel: got no images");
   KZ_CHECK_RETURN(src_rects.empty() || src_rects.size() == srcs.size(), std::nullopt,
                   "ImageModel: got {} source rects for {} images", src_rects.size(), srcs.size());
@@ -373,19 +345,16 @@ auto ImageModel<Result>::run(std::span<const core::Image> srcs, std::span<const 
   }
 
   context_->set_current();
-  auto stream_slot = stream_pool_.acquire();
+  const auto stream = stream_pool_.acquire();
   Vector<Result> results;
   results.reserve(srcs.size());
   for (std::size_t first = 0; first < srcs.size(); first += batch_) {
     const auto count = std::min(batch_, srcs.size() - first);
     const auto rects = src_rects.empty() ? src_rects : src_rects.subspan(first, count);
-    if (!run_batch(srcs.subspan(first, count), rects, stream_slot->get(), results))
+    if (!run_batch(srcs.subspan(first, count), rects, stream->get(), results))
       return std::nullopt;
   }
-  if constexpr (Single)
-    return std::move(results.front());
-  else
-    return results;
+  return results;
 }
 
 template <typename Result>
@@ -397,32 +366,21 @@ auto ImageModel<Result>::run_batch(std::span<const core::Image> srcs, std::span<
   decltype(output_pool_.acquire()) output;
   {
     const auto input = input_pool_.acquire();
-    Vector<core::Image> images;
-    images.reserve(srcs.size());
-    for (std::size_t i = 0; i < srcs.size(); ++i) {
-      auto image = input_image(*input, i);
-      if (!image)
-        return false;
-      images.push_back(std::move(*image));
-    }
+    auto images = batch_images(*input, batch_, srcs.size(), preprocessor_param_.dst_image_format, input_layout_);
+    if (!images)
+      return false;
     {
       auto preprocessor = preprocessor_pool_.acquire();
-      auto done = (*preprocessor)->process(images, srcs, src_rects, preprocessor_param_, stream);
+      auto done = (*preprocessor)->process(*images, srcs, src_rects, preprocessor_param_, stream);
       // Scratch buffers may be reused on another stream only after this completes.
       stream->synchronize();
       if (!done)
         return false;
       transforms = std::move(*done);
     }
-
     output = output_pool_.acquire();
     auto engine = engine_pool_.acquire();
-    const auto ran = (*engine)->set_inputs(*input) && (*engine)->set_outputs(*output) && (*engine)->inference(stream);
-    // TensorRT and CANN already synchronize `stream` after copying host outputs;
-    // synchronize on failure or for backends that leave work on `stream`.
-    if (!ran || (engine_type_ != engine::EngineType::TensorRt && engine_type_ != engine::EngineType::Cann))
-      stream->synchronize();
-    if (!ran)
+    if (!infer(**engine, engine_type_, *input, *output, stream))
       return false;
   }
   Vector<Result> batch;
