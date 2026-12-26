@@ -69,7 +69,7 @@ auto BM_Convert(benchmark::State& state) -> void {
   using namespace hrt::core;
   using namespace hrt::preprocess;
   cv::setNumThreads(1);
-  const auto bgr = cv::imread((std::filesystem::path(HRT_SOURCE_DIR) / "assets/test/images/bus.jpg").string());
+  const auto bgr = hrt::bench::read_image("bus.jpg");
   if (bgr.empty()) {
     state.SkipWithError("bus.jpg is missing");
     return;
@@ -204,8 +204,7 @@ auto BM_Resolution(benchmark::State& state) -> void {
   const Size target_size{static_cast<int>(state.range(2)), static_cast<int>(state.range(3))};
   cv::Mat pixels(source_size.height, source_size.width, CV_8UC3);
   cv::randu(pixels, 0, 256);
-  const auto source =
-      Image::wrap(MemoryType::Cpu, pixels.data, ImageFormat::InterBgr, source_size, DataType::Uint8, pixels.step);
+  const auto source = hrt::bench::wrap_bgr(pixels);
   Image target(MemoryType::Cpu, ImageFormat::PlanarRgb, DataType::Float32, target_size);
   const auto type = state.range(4) == 0 ? ImagePreprocessorType::Cpu : ImagePreprocessorType::Metal;
   auto processor = ImagePreprocessor::create(type);
@@ -268,8 +267,7 @@ auto BM_CudaResolution(benchmark::State& state) -> void {
   state.SetLabel(kLabels[mode]);
   cv::Mat pixels(source_size.height, source_size.width, CV_8UC3);
   cv::randu(pixels, 0, 256);
-  const auto host =
-      Image::wrap(MemoryType::Cpu, pixels.data, ImageFormat::InterBgr, source_size, DataType::Uint8, pixels.step);
+  const auto host = hrt::bench::wrap_bgr(pixels);
   Image device(MemoryType::Cuda, ImageFormat::InterBgr, DataType::Uint8, source_size);
   Image target(MemoryType::Cuda, ImageFormat::PlanarRgb, DataType::Float32, target_size);
   auto processor = ImagePreprocessor::create(ImagePreprocessorType::Cuda);
@@ -346,7 +344,7 @@ auto BM_Batch(benchmark::State& state) -> void {
     cv::randu(frame, 0, 256);
     const auto format = nv12 ? ImageFormat::Nv12 : ImageFormat::InterBgr;
     auto host = Image::wrap(MemoryType::Cpu, frame.data, format, source_size, DataType::Uint8, frame.step);
-    if (!host || !processor) {
+    if (!host) {
       state.SkipWithError("Cannot prepare batch preprocessing");
       return;
     }
@@ -417,8 +415,7 @@ auto BM_RgaResolution(benchmark::State& state) -> void {
   state.SetLabel(resident ? "rga_dma_source_rgb_u8" : "rga_host_source_rgb_u8");
   cv::Mat pixels(source_size.height, source_size.width, CV_8UC3);
   cv::randu(pixels, 0, 256);
-  auto host =
-      Image::wrap(MemoryType::Cpu, pixels.data, ImageFormat::InterBgr, source_size, DataType::Uint8, pixels.step);
+  auto host = hrt::bench::wrap_bgr(pixels);
   Image device(MemoryType::DmaBuffer, ImageFormat::InterBgr, DataType::Uint8, source_size);
   Image target(MemoryType::DmaBuffer, ImageFormat::InterRgb, DataType::Uint8, target_size);
   if (!host || !device.valid() || !target.valid() ||

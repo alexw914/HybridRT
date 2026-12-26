@@ -4,6 +4,7 @@
 // Description: Benchmarks template postprocessors on real engine outputs.
 // -----------------------------------------------------------------------------
 
+#include <hrt/model/image_model.hpp>
 #include <hrt/postprocess/postprocessor_factory.hpp>
 
 #include <kitzoo/os/filesys.hpp>
@@ -188,8 +189,9 @@ auto BM_Type(benchmark::State& state) -> void {
 #endif
   const auto& post = entry["config"]["postprocess"];
   const auto type = post["type"].get<hrt::String>();
+  const auto task = hrt::model::task_type(type);
   const auto is_ocr = type == "Ocr";
-  const auto is_rotated = type.ends_with("Rotated");
+  const auto is_rotated = task == hrt::model::Task::Rotated;
   auto bgr = hrt::bench::read_image(is_ocr ? "ocr_document.png" : is_rotated ? "airport.jpg" : "bus.jpg");
   if (is_ocr && post["stage"] == "recognition" && !bgr.empty())
     bgr = bgr(cv::Rect(419, 16, 241, 50)).clone();
@@ -218,21 +220,32 @@ auto BM_Type(benchmark::State& state) -> void {
     return;
   }
 #endif
-  if (type.ends_with("Detect"))
-    measure_postprocessor<hrt::postprocess::DetectResultMap>(state, *prepared);
-  else if (type.ends_with("Segment"))
-    measure_postprocessor<hrt::postprocess::SegmentResultMap>(state, *prepared);
-  else if (type.ends_with("Keypoint") || type == "GeneralYoloPose")
-    measure_postprocessor<hrt::postprocess::KeypointResultMap>(state, *prepared);
-  else if (is_rotated)
-    measure_postprocessor<hrt::postprocess::RotatedResultMap>(state, *prepared);
-  else if (type == "Embedding")
-    measure_postprocessor<hrt::postprocess::EmbeddingResult>(state, *prepared);
-  else if (is_ocr)
+  if (is_ocr) {
     measure_postprocessor<hrt::postprocess::OcrResult>(state, *prepared);
-  else
-    measure_postprocessor<hrt::postprocess::ClassifyResult>(state, *prepared);
-  cv::setNumThreads(1);
+  } else if (task) {
+    switch (*task) {
+    case hrt::model::Task::Detect:
+      measure_postprocessor<hrt::postprocess::DetectResultMap>(state, *prepared);
+      break;
+    case hrt::model::Task::Rotated:
+      measure_postprocessor<hrt::postprocess::RotatedResultMap>(state, *prepared);
+      break;
+    case hrt::model::Task::Classify:
+      measure_postprocessor<hrt::postprocess::ClassifyResult>(state, *prepared);
+      break;
+    case hrt::model::Task::Keypoint:
+      measure_postprocessor<hrt::postprocess::KeypointResultMap>(state, *prepared);
+      break;
+    case hrt::model::Task::Segment:
+      measure_postprocessor<hrt::postprocess::SegmentResultMap>(state, *prepared);
+      break;
+    case hrt::model::Task::Embedding:
+      measure_postprocessor<hrt::postprocess::EmbeddingResult>(state, *prepared);
+      break;
+    }
+  } else {
+    state.SkipWithError("Unsupported postprocess type");
+  }
 }
 
 auto type_cases(benchmark::Benchmark* bench) -> void {

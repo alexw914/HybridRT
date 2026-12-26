@@ -29,8 +29,4 @@ endif ()
 set(CMAKE_FIND_ROOT_PATH ${CMAKE_FIND_ROOT_PATH} ${NCNN_ROOT})
 find_package(ncnn REQUIRED PATHS ${NCNN_ROOT})
 
-if (NOT ncnn_FOUND)
-  message(FATAL_ERROR "Cannot found ncnn")
-endif ()
-
 message(STATUS "Found ncnn Version ${NCNN_VERSION} in ${NCNN_ROOT}")
