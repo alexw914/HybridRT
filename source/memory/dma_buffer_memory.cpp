@@ -107,11 +107,9 @@ auto DmaBufferMemory::aligned_stride(const core::Shape& shape) const -> core::St
   return core::contiguous_stride(aligned);
 }
 
-DmaBufferMemory::DmaBufferMemory(const core::Shape& shape, const core::Stride& stride)
-    : core::Memory(core::MemoryType::DmaBuffer) {
+DmaBufferMemory::DmaBufferMemory() : core::Memory(core::MemoryType::DmaBuffer) {
   pointer_->owned_ = true;
   pointer_->release_ = dma_release;
-  resize(shape, stride);
 }
 
 DmaBufferMemory::DmaBufferMemory(int fd, void* host, std::size_t size, const core::Shape& shape,

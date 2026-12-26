@@ -6,8 +6,6 @@
 
 #include <hrt/core/define.hpp>
 
-#include <algorithm>
-
 namespace hrt::core {
 
 auto data_type_size(DataType type) -> std::size_t {

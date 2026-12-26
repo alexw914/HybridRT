@@ -16,7 +16,7 @@ namespace hrt::memory {
 // are aligned to 16 elements as media devices need.
 class DmaBufferMemory final : public core::Memory {
 public:
-  explicit DmaBufferMemory(const core::Shape& shape = {}, const core::Stride& stride = {});
+  DmaBufferMemory();
   // Views a caller's dma-buf (decoder, camera, display) without owning `fd`, mapping it when `host` is null.
   DmaBufferMemory(int fd, void* host, std::size_t size, const core::Shape& shape, const core::Stride& stride);
 

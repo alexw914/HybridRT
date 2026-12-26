@@ -15,8 +15,7 @@ namespace hrt::backend {
 // requires and, without an explicit stride, pads rows to 16 elements.
 class AclMemory final : public core::Memory {
 public:
-  // Owning; an empty stride takes aligned_stride().
-  explicit AclMemory(core::MemoryType type, const core::Shape& shape = {}, const core::Stride& stride = {});
+  explicit AclMemory(core::MemoryType type);
   AclMemory(core::MemoryType type, std::uintptr_t device, std::size_t size, const core::Shape& shape,
             const core::Stride& stride);
 
@@ -31,7 +30,8 @@ protected:
 
 // Copies between host, Acl and Dvpp memory on `stream`; one side must be
 // Ascend memory.
-auto copy_acl(core::Memory& dst, core::Memory& src, std::size_t axis, core::Stream* stream) -> bool;
+auto copy_acl(core::Memory& dst, core::Memory& src, std::size_t axis, std::size_t chunk, std::size_t count,
+              core::Stream* stream) -> bool;
 
 } // namespace hrt::backend
 

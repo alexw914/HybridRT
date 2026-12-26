@@ -14,8 +14,7 @@ namespace hrt::backend {
 // Device-only memory; host access goes through copies to host memory.
 class CudaMemory final : public core::Memory {
 public:
-  // Owning; an empty stride takes aligned_stride().
-  explicit CudaMemory(const core::Shape& shape = {}, const core::Stride& stride = {});
+  CudaMemory();
   CudaMemory(std::uintptr_t device, std::size_t size, const core::Shape& shape, const core::Stride& stride);
 
   auto ref() -> SharedPtr<core::Memory> override;
@@ -26,7 +25,8 @@ protected:
 
 // Copies between any of host and CUDA memory on `stream`; one side must be
 // CUDA. Asynchronous for pinned host memory.
-auto copy_cuda(core::Memory& dst, core::Memory& src, std::size_t axis, core::Stream* stream) -> bool;
+auto copy_cuda(core::Memory& dst, core::Memory& src, std::size_t axis, std::size_t chunk, std::size_t count,
+               core::Stream* stream) -> bool;
 
 } // namespace hrt::backend
 

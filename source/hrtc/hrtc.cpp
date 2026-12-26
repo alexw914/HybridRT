@@ -6,8 +6,6 @@
 
 #include <hrt/hrtc/hrtc.hpp>
 
-#include <kitzoo/core/macro.hpp>
-#include <kitzoo/json/reader.hpp>
 #include <kitzoo/log/logger.hpp>
 #include <kitzoo/os/filesys.hpp>
 

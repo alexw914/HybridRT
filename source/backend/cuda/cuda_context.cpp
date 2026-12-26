@@ -12,22 +12,34 @@
 
 namespace hrt::backend {
 
-CudaStream::CudaStream() {
-  cudaStream_t stream = nullptr;
-  KZ_CHECK_RETURN(cudaStreamCreate(&stream) == cudaSuccess, , "cuda: cudaStreamCreate failed: {}",
-                  cudaGetErrorString(cudaGetLastError()));
-  handle_ = stream;
-}
+namespace {
 
-CudaStream::~CudaStream() {
-  if (handle_ != nullptr && cudaStreamDestroy(static_cast<cudaStream_t>(handle_)) != cudaSuccess)
-    KZ_LOG_ERROR("cuda: cudaStreamDestroy failed: {}", cudaGetErrorString(cudaGetLastError()));
-}
+class CudaStream final : public core::Stream {
+public:
+  CudaStream() {
+    cudaStream_t stream = nullptr;
+    KZ_CHECK_RETURN(cudaStreamCreate(&stream) == cudaSuccess, , "cuda: cudaStreamCreate failed: {}",
+                    cudaGetErrorString(cudaGetLastError()));
+    handle_ = stream;
+  }
 
-auto CudaStream::synchronize() -> void {
-  KZ_CHECK_RETURN(cudaStreamSynchronize(static_cast<cudaStream_t>(handle_)) == cudaSuccess, ,
-                  "cuda: cudaStreamSynchronize failed: {}", cudaGetErrorString(cudaGetLastError()));
-}
+  ~CudaStream() override {
+    if (handle_ != nullptr && cudaStreamDestroy(static_cast<cudaStream_t>(handle_)) != cudaSuccess)
+      KZ_LOG_ERROR("cuda: cudaStreamDestroy failed: {}", cudaGetErrorString(cudaGetLastError()));
+  }
+
+  CudaStream(const CudaStream&) = delete;
+  auto operator=(const CudaStream&) -> CudaStream& = delete;
+  CudaStream(CudaStream&&) = delete;
+  auto operator=(CudaStream&&) -> CudaStream& = delete;
+
+  auto synchronize() -> void override {
+    KZ_CHECK_RETURN(cudaStreamSynchronize(static_cast<cudaStream_t>(handle_)) == cudaSuccess, ,
+                    "cuda: cudaStreamSynchronize failed: {}", cudaGetErrorString(cudaGetLastError()));
+  }
+};
+
+} // namespace
 
 auto CudaContext::available(int device_id) -> bool {
   int count = 0;

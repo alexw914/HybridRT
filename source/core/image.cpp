@@ -8,8 +8,6 @@
 
 #include <kitzoo/log/logger.hpp>
 
-#include <optional>
-
 namespace hrt::core {
 
 namespace {

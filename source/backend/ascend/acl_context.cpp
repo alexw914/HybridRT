@@ -12,22 +12,34 @@
 
 namespace hrt::backend {
 
-AclStream::AclStream() {
-  aclrtStream stream = nullptr;
-  KZ_CHECK_RETURN(aclrtCreateStream(&stream) == ACL_SUCCESS, , "acl: aclrtCreateStream failed: {}",
-                  aclGetRecentErrMsg());
-  handle_ = stream;
-}
+namespace {
 
-AclStream::~AclStream() {
-  if (handle_ != nullptr && aclrtDestroyStream(handle_) != ACL_SUCCESS)
-    KZ_LOG_ERROR("acl: aclrtDestroyStream failed: {}", aclGetRecentErrMsg());
-}
+class AclStream final : public core::Stream {
+public:
+  AclStream() {
+    aclrtStream stream = nullptr;
+    KZ_CHECK_RETURN(aclrtCreateStream(&stream) == ACL_SUCCESS, , "acl: aclrtCreateStream failed: {}",
+                    aclGetRecentErrMsg());
+    handle_ = stream;
+  }
 
-auto AclStream::synchronize() -> void {
-  KZ_CHECK_RETURN(aclrtSynchronizeStream(handle_) == ACL_SUCCESS, , "acl: aclrtSynchronizeStream failed: {}",
-                  aclGetRecentErrMsg());
-}
+  ~AclStream() override {
+    if (handle_ != nullptr && aclrtDestroyStream(handle_) != ACL_SUCCESS)
+      KZ_LOG_ERROR("acl: aclrtDestroyStream failed: {}", aclGetRecentErrMsg());
+  }
+
+  AclStream(const AclStream&) = delete;
+  auto operator=(const AclStream&) -> AclStream& = delete;
+  AclStream(AclStream&&) = delete;
+  auto operator=(AclStream&&) -> AclStream& = delete;
+
+  auto synchronize() -> void override {
+    KZ_CHECK_RETURN(aclrtSynchronizeStream(handle_) == ACL_SUCCESS, , "acl: aclrtSynchronizeStream failed: {}",
+                    aclGetRecentErrMsg());
+  }
+};
+
+} // namespace
 
 AclContext::AclContext(int device_id) : core::Context(core::DeviceType::Ascend, device_id) {
   static_cast<void>(AclRuntime::instance());

@@ -57,10 +57,9 @@ auto AclMemory::aligned_stride(const core::Shape& shape) const -> core::Stride {
   return core::contiguous_stride(aligned);
 }
 
-AclMemory::AclMemory(core::MemoryType type, const core::Shape& shape, const core::Stride& stride) : core::Memory(type) {
+AclMemory::AclMemory(core::MemoryType type) : core::Memory(type) {
   pointer_->owned_ = true;
   pointer_->release_ = type == core::MemoryType::Dvpp ? dvpp_release : acl_release;
-  resize(shape, stride);
 }
 
 AclMemory::AclMemory(core::MemoryType type, std::uintptr_t device, std::size_t size, const core::Shape& shape,
@@ -92,7 +91,8 @@ auto AclMemory::reallocate(std::size_t size) -> bool {
   return true;
 }
 
-auto copy_acl(core::Memory& dst, core::Memory& src, std::size_t axis, core::Stream* stream) -> bool {
+auto copy_acl(core::Memory& dst, core::Memory& src, std::size_t axis, std::size_t chunk, std::size_t count,
+              core::Stream* stream) -> bool {
   const auto to_device = is_ascend(dst.memory_type());
   const auto from_device = is_ascend(src.memory_type());
   const auto kind =
@@ -102,25 +102,18 @@ auto copy_acl(core::Memory& dst, core::Memory& src, std::size_t axis, core::Stre
   if (to == nullptr || from == nullptr)
     return false;
 
-  const auto& shape = src.shape();
-  std::size_t chunk = 1;
-  for (auto i = axis; i < shape.size(); ++i)
-    chunk *= static_cast<std::size_t>(shape[i]);
-  const auto total = static_cast<std::size_t>(core::volume(shape));
-  if (chunk == 0 || total == 0)
-    return true;
   // Without a stream the copy runs synchronously.
   if (axis == 0) {
-    const auto status = stream == nullptr ? aclrtMemcpy(to, dst.bytes(), from, total, kind)
-                                          : aclrtMemcpyAsync(to, dst.bytes(), from, total, kind, acl_stream(stream));
+    const auto status = stream == nullptr ? aclrtMemcpy(to, dst.bytes(), from, chunk, kind)
+                                          : aclrtMemcpyAsync(to, dst.bytes(), from, chunk, kind, acl_stream(stream));
     KZ_CHECK_RETURN(status == ACL_SUCCESS, false, "acl: copy failed: {}", aclGetRecentErrMsg());
     return true;
   }
   const auto dst_pitch = dst.stride()[axis];
   const auto src_pitch = src.stride()[axis];
-  const auto status = stream == nullptr ? aclrtMemcpy2d(to, dst_pitch, from, src_pitch, chunk, total / chunk, kind)
-                                        : aclrtMemcpy2dAsync(to, dst_pitch, from, src_pitch, chunk, total / chunk, kind,
-                                                             acl_stream(stream));
+  const auto status = stream == nullptr
+                          ? aclrtMemcpy2d(to, dst_pitch, from, src_pitch, chunk, count, kind)
+                          : aclrtMemcpy2dAsync(to, dst_pitch, from, src_pitch, chunk, count, kind, acl_stream(stream));
   KZ_CHECK_RETURN(status == ACL_SUCCESS, false, "acl: 2D copy failed: {}", aclGetRecentErrMsg());
   return true;
 }

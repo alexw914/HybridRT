@@ -11,20 +11,6 @@
 
 namespace hrt::backend {
 
-class CudaStream final : public core::Stream {
-public:
-  CudaStream();
-
-  ~CudaStream() override;
-
-  CudaStream(const CudaStream&) = delete;
-  auto operator=(const CudaStream&) -> CudaStream& = delete;
-  CudaStream(CudaStream&&) = delete;
-  auto operator=(CudaStream&&) -> CudaStream& = delete;
-
-  auto synchronize() -> void override;
-};
-
 class CudaContext final : public core::Context {
 public:
   static auto available(int device_id) -> bool;

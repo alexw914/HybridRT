@@ -30,10 +30,9 @@ auto address(core::Memory& memory, bool write, core::Stream* stream) -> void* {
 
 } // namespace
 
-CudaMemory::CudaMemory(const core::Shape& shape, const core::Stride& stride) : core::Memory(core::MemoryType::Cuda) {
+CudaMemory::CudaMemory() : core::Memory(core::MemoryType::Cuda) {
   pointer_->owned_ = true;
   pointer_->release_ = cuda_release;
-  resize(shape, stride);
 }
 
 CudaMemory::CudaMemory(std::uintptr_t device, std::size_t size, const core::Shape& shape, const core::Stride& stride)
@@ -60,7 +59,8 @@ auto CudaMemory::reallocate(std::size_t size) -> bool {
   return true;
 }
 
-auto copy_cuda(core::Memory& dst, core::Memory& src, std::size_t axis, core::Stream* stream) -> bool {
+auto copy_cuda(core::Memory& dst, core::Memory& src, std::size_t axis, std::size_t chunk, std::size_t count,
+               core::Stream* stream) -> bool {
   const auto to_device = dst.memory_type() == core::MemoryType::Cuda;
   const auto from_device = src.memory_type() == core::MemoryType::Cuda;
   const auto kind =
@@ -70,16 +70,9 @@ auto copy_cuda(core::Memory& dst, core::Memory& src, std::size_t axis, core::Str
   if (to == nullptr || from == nullptr)
     return false;
 
-  const auto& shape = src.shape();
-  std::size_t chunk = 1;
-  for (auto i = axis; i < shape.size(); ++i)
-    chunk *= static_cast<std::size_t>(shape[i]);
-  const auto total = static_cast<std::size_t>(core::volume(shape));
-  if (chunk == 0 || total == 0)
-    return true;
-  const auto status = axis == 0 ? cudaMemcpyAsync(to, from, total, kind, cuda_stream(stream))
-                                : cudaMemcpy2DAsync(to, dst.stride()[axis], from, src.stride()[axis], chunk,
-                                                    total / chunk, kind, cuda_stream(stream));
+  const auto status = axis == 0 ? cudaMemcpyAsync(to, from, chunk, kind, cuda_stream(stream))
+                                : cudaMemcpy2DAsync(to, dst.stride()[axis], from, src.stride()[axis], chunk, count,
+                                                    kind, cuda_stream(stream));
   KZ_CHECK_RETURN(status == cudaSuccess, false, "cuda: copy failed: {}", cudaGetErrorString(status));
   return true;
 }

@@ -13,8 +13,7 @@ namespace hrt::memory {
 
 class CpuMemory final : public core::Memory {
 public:
-  // Owning; an empty stride takes aligned_stride().
-  explicit CpuMemory(const core::Shape& shape = {}, const core::Stride& stride = {});
+  CpuMemory();
   CpuMemory(void* data, std::size_t size, const core::Shape& shape, const core::Stride& stride);
 
   auto ref() -> SharedPtr<core::Memory> override;
@@ -23,7 +22,8 @@ protected:
   auto reallocate(std::size_t size) -> bool override;
 };
 
-auto copy_cpu_to_cpu(core::Memory& dst, core::Memory& src, std::size_t axis) -> bool;
+auto copy_cpu_to_cpu(core::Memory& dst, core::Memory& src, std::size_t axis, std::size_t chunk, std::size_t count)
+    -> bool;
 
 // Memory for the inputs of engines that read them on the host: DmaBuffer when this build has a preprocessor that writes
 // dma-bufs (RGA) and a dma-heap is usable, so preprocessing runs there and fills them in place; Cpu otherwise.

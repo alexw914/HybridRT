@@ -66,20 +66,29 @@ auto contiguous_axis(const core::Memory& dst, const core::Memory& src) -> std::o
 }
 
 auto copy_memory(core::Memory& dst, core::Memory& src, std::size_t axis, core::Stream* stream) -> bool {
+  const auto& shape = src.shape();
+  std::size_t chunk = 1;
+  for (auto i = axis; i < shape.size(); ++i)
+    chunk *= static_cast<std::size_t>(shape[i]);
+  const auto total = static_cast<std::size_t>(core::volume(shape));
+  if (chunk == 0 || total == 0)
+    return true;
+  const auto count = total / chunk;
+
   // Device copies first, keyed by memory type; host-visible pairs use memcpy.
   static_cast<void>(stream);
 #ifdef HRT_USE_CUDA
   if (dst.memory_type() == core::MemoryType::Cuda || src.memory_type() == core::MemoryType::Cuda)
-    return backend::copy_cuda(dst, src, axis, stream);
+    return backend::copy_cuda(dst, src, axis, chunk, count, stream);
 #endif
 #ifdef HRT_USE_CANN
   for (auto type : {dst.memory_type(), src.memory_type()}) {
     if (type == core::MemoryType::Acl || type == core::MemoryType::Dvpp)
-      return backend::copy_acl(dst, src, axis, stream);
+      return backend::copy_acl(dst, src, axis, chunk, count, stream);
   }
 #endif
   if (dst.have_cpu() && src.have_cpu())
-    return copy_cpu_to_cpu(dst, src, axis);
+    return copy_cpu_to_cpu(dst, src, axis, chunk, count);
   KZ_LOG_ERROR("Memory: no copy from {} to {}", to_string(src.memory_type()), to_string(dst.memory_type()));
   return false;
 }

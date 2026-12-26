@@ -11,20 +11,6 @@
 
 namespace hrt::backend {
 
-class AclStream final : public core::Stream {
-public:
-  AclStream();
-
-  ~AclStream() override;
-
-  AclStream(const AclStream&) = delete;
-  auto operator=(const AclStream&) -> AclStream& = delete;
-  AclStream(AclStream&&) = delete;
-  auto operator=(AclStream&&) -> AclStream& = delete;
-
-  auto synchronize() -> void override;
-};
-
 class AclContext final : public core::Context {
 public:
   explicit AclContext(int device_id);
