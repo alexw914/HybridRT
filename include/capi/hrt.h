@@ -213,8 +213,7 @@ HRT_API const char* hrt_package_algo_name(const HrtPackage* package, size_t inde
 
 HRT_API HrtModelOptions hrt_model_options_default(void);
 
-// Loads `algo` (null: the first one) with the first engine, in package order,
-// that runs on this machine; `options` may be null. The package may be
+// Loads `algo` (null: the first one); `options` may be null. The package may be
 // destroyed afterwards. Config, option, engine availability and output-mismatch
 // problems are returned with the logged message in hrt_last_error.
 HRT_API HrtStatus hrt_model_create(const HrtPackage* package, const char* algo, const HrtModelOptions* options,

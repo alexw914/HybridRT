@@ -15,7 +15,7 @@ namespace hrt::model {
 // Checks both stages without loading engines; unknown keys and mismatched roles are errors.
 auto check_ocr_config(const hrtc::AlgoParam& detection, const hrtc::AlgoParam& recognition) -> Vector<String>;
 
-// One engine per stage, reusable buffers, no pools. Not thread-safe.
+// Composes detection and recognition ImageModel instances (pool size 1). Not thread-safe.
 class OcrModel {
 public:
   // Returns nullptr and logs on invalid config or no usable engine, like ImageModel::create.

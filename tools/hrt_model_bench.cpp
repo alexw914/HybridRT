@@ -1,8 +1,8 @@
 // -----------------------------------------------------------------------------
 // HybridRT | C++20 Model Inference Framework
 // File: tools/hrt_model_bench.cpp
-// Description: Measures engine inference speed of every backend of one algo in
-//              an .hrtc package or a JSON manifest on generated inputs.
+// Description: Measures engine inference speed of one algo in an .hrtc package
+//              or a JSON manifest on generated inputs.
 // -----------------------------------------------------------------------------
 
 #include <hrt/engine/engine.hpp>
@@ -18,6 +18,8 @@
 #include <numeric>
 #include <random>
 #include <string_view>
+
+#include "common.hpp"
 
 namespace {
 
@@ -253,9 +255,8 @@ auto bench(const hrt::hrtc::AlgoParam& algo, const hrt::hrtc::EngineParam& param
   const auto latency_stats = summarize(latencies);
   const auto enqueue_stats = summarize(enqueues);
   const auto compute_stats = summarize(computes);
-  const auto transfer_note = [&](bool has_device) -> std::string_view {
-    return options.no_data_transfers ? "skipped (--no-data-transfers)" : (has_device ? "skipped" : "N/A (host memory)");
-  };
+  const std::string_view transfer_note =
+      options.no_data_transfers ? "skipped (--no-data-transfers)" : "N/A (host memory)";
 
   KZ_LOG_INFO("=== {} Performance summary (batch={}, runs={}, warmup={}) ===", name, batch, runs, options.warmup);
   KZ_LOG_INFO("  Throughput: {:.1f} qps ({:.1f} FPS)", qps, fps);
@@ -264,12 +265,12 @@ auto bench(const hrt::hrtc::AlgoParam& algo, const hrt::hrtc::EngineParam& param
   if (transfer_h2d)
     log_stats("H2D:", summarize(h2ds));
   else
-    KZ_LOG_INFO("  {:<10} {}", "H2D:", transfer_note(has_device_input));
+    KZ_LOG_INFO("  {:<10} {}", "H2D:", transfer_note);
   log_stats("Compute:", compute_stats);
   if (transfer_d2h)
     log_stats("D2H:", summarize(d2hs));
   else
-    KZ_LOG_INFO("  {:<10} {}", "D2H:", transfer_note(has_device_output));
+    KZ_LOG_INFO("  {:<10} {}", "D2H:", transfer_note);
   KZ_LOG_INFO("  Total Host Walltime: {:.3f} s, Total Compute Time: {:.3f} s", wall_ms / 1000.0,
               compute_stats.total / 1000.0);
   return true;
@@ -283,7 +284,7 @@ auto main(int argc, char** argv) -> int {
   auto add = options.add_options();
   add("m,model", ".hrtc package or .json manifest", kitzoo::core::value<hrt::String>());
   add("n,name", "Algo name", kitzoo::core::value<hrt::String>());
-  add("e,engine", "Engine type, e.g. ort (default: all)", kitzoo::core::value<hrt::String>());
+  add("e,engine", "Expected engine type, e.g. ort", kitzoo::core::value<hrt::String>());
   add("i,iterations", "Minimum timed runs per engine", kitzoo::core::value<int>()->default_value("100"));
   add("w,warmup", "Untimed runs before timing", kitzoo::core::value<int>()->default_value("10"));
   add("d,duration", "Minimum benchmark duration in seconds", kitzoo::core::value<double>()->default_value("0"));
@@ -303,7 +304,7 @@ auto main(int argc, char** argv) -> int {
   }
 
   const std::filesystem::path model = args["model"].as<hrt::String>();
-  const auto package = model.extension() == ".json" ? hrt::hrtc::load_json(model) : hrt::hrtc::load(model);
+  const auto package = hrt::tools::load_package(model);
   if (!package)
     return 1;
   const auto name = args["name"].as<hrt::String>();
@@ -313,8 +314,7 @@ auto main(int argc, char** argv) -> int {
     return 1;
   }
   const auto engine_type = args.count("engine") != 0U ? args["engine"].as<hrt::String>() : hrt::String{};
-  if (!engine_type.empty() &&
-      hrt::engine::engine_type_from(algo->engine.engine_type) != hrt::engine::engine_type_from(engine_type)) {
+  if (!hrt::tools::matches_engine(*algo, engine_type)) {
     KZ_LOG_ERROR("algo {} has no engine matching the engine filter", name);
     return 1;
   }

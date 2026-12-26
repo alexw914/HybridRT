@@ -24,7 +24,7 @@ constexpr std::size_t kMaxStageNum = 64;
 
 // nullptr when the backend is not compiled in or the model does not load.
 auto load_engine(const hrtc::EngineParam& param) -> UniquePtr<engine::Engine> {
-  auto engine = engine::Engine::create(engine::engine_type_from(param.engine_type));
+  auto engine = engine::Engine::create(param.engine_type);
   if (engine == nullptr || !engine->initialize(param))
     return nullptr;
   return engine;
@@ -56,8 +56,10 @@ auto engine_context(const hrtc::AlgoParam& algo, core::DeviceType preprocess_dev
 }
 
 // Problems in the config of `algo`; the "postprocess" keys besides type are
-// left to a custom factory unless `builtin_postprocess`.
-auto check(const hrtc::AlgoParam& algo, bool builtin_postprocess) -> core::Problems {
+// left to a custom factory unless `builtin_postprocess`. When `parsed` is given
+// and valid, receives the parsed JSON so callers do not parse twice.
+auto check(const hrtc::AlgoParam& algo, bool builtin_postprocess, kitzoo::json::Json* parsed = nullptr)
+    -> core::Problems {
   const kitzoo::json::Reader reader{algo.config};
   if (!reader.is_parse_success())
     return {"config: invalid JSON: " + reader.error_info()};
@@ -77,6 +79,8 @@ auto check(const hrtc::AlgoParam& algo, bool builtin_postprocess) -> core::Probl
     const auto found = postprocess::check_postprocess_config(type->get_ref<const String&>(), postprocess);
     problems.insert(problems.end(), found.begin(), found.end());
   }
+  if (problems.empty() && parsed != nullptr)
+    *parsed = config;
   return problems;
 }
 
@@ -179,11 +183,10 @@ auto ImageModel<Result>::create(const hrtc::AlgoParam& algo, SharedPtr<core::Con
   for (const auto num : {options.preprocess, options.engine, options.postprocess})
     KZ_CHECK_RETURN(num >= 1 && num <= kMaxStageNum, nullptr, "ImageModel: stage counts of algo {} must be in [1, {}]",
                     algo.name, kMaxStageNum);
-  const auto problems = check(algo, !factory);
+  kitzoo::json::Json config;
+  const auto problems = check(algo, !factory, &config);
   KZ_CHECK_RETURN(problems.empty(), nullptr, "ImageModel: invalid config of algo {}: {}", algo.name,
                   core::join(problems));
-  const kitzoo::json::Reader reader{algo.config};
-  const auto& config = reader.raw();
   const auto pre_param = core::preprocess_config(config.value("preprocess", kitzoo::json::Json::object()))
                              .get<preprocess::ImagePreprocessorParam>();
   context = engine_context(algo, core::device_type_of(pre_param.device), std::move(context));
@@ -292,11 +295,13 @@ auto ImageModel<Result>::build(const hrtc::AlgoParam& algo, const kitzoo::json::
     auto buffers = core::create_buffers(input_protos_, host_input_engine);
     KZ_CHECK_RETURN(buffers && !buffers->empty(), false, "ImageModel: cannot allocate the inputs of algo {}",
                     algo.name);
-    const auto probe = batch_images(*buffers, batch_, 1, preprocessor_param_.dst_image_format, input_layout_);
-    KZ_CHECK_RETURN(probe.has_value(), false,
-                    "ImageModel: the engine input of algo {} does not fit the preprocess config", algo.name);
-    input_size_ = probe->front().size();
-    input_memory = buffers->front()->memory_type();
+    if (i == 0) {
+      const auto probe = batch_images(*buffers, batch_, 1, preprocessor_param_.dst_image_format, input_layout_);
+      KZ_CHECK_RETURN(probe.has_value(), false,
+                      "ImageModel: the engine input of algo {} does not fit the preprocess config", algo.name);
+      input_size_ = probe->front().size();
+      input_memory = buffers->front()->memory_type();
+    }
     input_pool_.add(std::make_unique<core::Buffers>(std::move(*buffers)));
   }
   for (std::size_t i = 0; i < output_num; ++i) {
@@ -318,7 +323,8 @@ auto ImageModel<Result>::build(const hrtc::AlgoParam& algo, const kitzoo::json::
     auto preprocessor = preprocess::ImagePreprocessor::create(preprocessor_param_.device, input_memory);
     KZ_CHECK_RETURN(preprocessor != nullptr, false,
                     "ImageModel: preprocess device of algo {} is not available in this build", algo.name);
-    preprocessor_type_ = preprocessor->type();
+    if (i == 0)
+      preprocessor_type_ = preprocessor->type();
     preprocessor_pool_.add(std::make_unique<UniquePtr<preprocess::ImagePreprocessor>>(std::move(preprocessor)));
   }
 

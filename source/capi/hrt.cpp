@@ -279,6 +279,22 @@ auto assign(HrtResult& result, HrtTask task, Result&& value) -> void {
   fill(result, result.value.template emplace<std::decay_t<Result>>(std::forward<Result>(value)));
 }
 
+auto wrap_image(const HrtImage& image, std::string_view caller, HrtStatus& status) -> std::optional<core::Image> {
+  if (image.data == nullptr || image.width <= 0 || image.height <= 0 || image.width > 32768 || image.height > 32768 ||
+      image.format <= HRT_IMAGE_FORMAT_UNKNOWN || image.format > HRT_IMAGE_FORMAT_GRAY) {
+    status = fail(HRT_STATUS_INVALID_ARGUMENT, hrt::String(caller) + ": invalid image");
+    return std::nullopt;
+  }
+  auto src = core::Image::wrap(core::MemoryType::Cpu, const_cast<void*>(image.data),
+                               static_cast<core::ImageFormat>(image.format), {image.width, image.height},
+                               core::DataType::Uint8, image.row_pitch);
+  if (!src) {
+    status = fail_logged(HRT_STATUS_INVALID_ARGUMENT, hrt::String(caller) + ": cannot wrap image");
+    return std::nullopt;
+  }
+  return src;
+}
+
 } // namespace
 
 extern "C" {
@@ -340,14 +356,10 @@ auto hrt_ocr_model_process(HrtOcrModel* value, const HrtImage* image, HrtOcrResu
   }
   if (value == nullptr || image == nullptr || result == nullptr)
     return fail(HRT_STATUS_INVALID_ARGUMENT, "hrt_ocr_model_process: null argument");
-  if (image->data == nullptr || image->width <= 0 || image->height <= 0 || image->width > 32768 ||
-      image->height > 32768 || image->format <= HRT_IMAGE_FORMAT_UNKNOWN || image->format > HRT_IMAGE_FORMAT_GRAY)
-    return fail(HRT_STATUS_INVALID_ARGUMENT, "hrt_ocr_model_process: invalid image");
-  auto src = core::Image::wrap(core::MemoryType::Cpu, const_cast<void*>(image->data),
-                               static_cast<core::ImageFormat>(image->format), {image->width, image->height},
-                               core::DataType::Uint8, image->row_pitch);
+  HrtStatus status = HRT_STATUS_OK;
+  auto src = wrap_image(*image, "hrt_ocr_model_process", status);
   if (!src)
-    return fail_logged(HRT_STATUS_INVALID_ARGUMENT, "hrt_ocr_model_process: cannot wrap image");
+    return status;
   auto output = value->model->process_sync(*src);
   if (!output)
     return fail_logged(HRT_STATUS_PROCESS_FAILED, "OCR processing failed");
@@ -388,9 +400,7 @@ auto hrt_set_log_callback(HrtLogCallback callback, void* user_data) -> void {
 }
 
 auto hrt_engine_available(const char* engine_type) -> int {
-  return engine_type != nullptr && hrt::engine::Engine::create(hrt::engine::engine_type_from(engine_type)) != nullptr
-             ? 1
-             : 0;
+  return engine_type != nullptr && hrt::engine::Engine::create(engine_type) != nullptr ? 1 : 0;
 }
 
 auto hrt_package_load(const char* path, HrtPackage** package) -> HrtStatus {
@@ -555,15 +565,10 @@ auto hrt_model_process_batch(HrtModel* model, const HrtImage* images, const HrtR
   for (std::size_t i = 0; i < count; ++i) {
     if (results[i] == nullptr || !unique.insert(results[i]).second)
       return fail(HRT_STATUS_INVALID_ARGUMENT, "hrt_model_process_batch: null or repeated result");
-    const auto& image = images[i];
-    if (image.data == nullptr || image.width <= 0 || image.height <= 0 || image.format <= HRT_IMAGE_FORMAT_UNKNOWN ||
-        image.format > HRT_IMAGE_FORMAT_GRAY)
-      return fail(HRT_STATUS_INVALID_ARGUMENT, "hrt_model_process_batch: invalid image");
-    auto src = core::Image::wrap(core::MemoryType::Cpu, const_cast<void*>(image.data),
-                                 static_cast<core::ImageFormat>(image.format), {image.width, image.height},
-                                 core::DataType::Uint8, image.row_pitch);
+    HrtStatus status = HRT_STATUS_OK;
+    auto src = wrap_image(images[i], "hrt_model_process_batch", status);
     if (!src)
-      return fail_logged(HRT_STATUS_INVALID_ARGUMENT, "hrt_model_process_batch: cannot wrap the image");
+      return status;
     srcs.push_back(std::move(*src));
     rects.push_back(rois != nullptr ? core::Rect{rois[i].x, rois[i].y, rois[i].width, rois[i].height} : core::Rect{});
   }

@@ -26,19 +26,18 @@
 #include <opencv2/imgcodecs.hpp>
 #include <type_traits>
 
+#include "common.hpp"
+
 namespace {
 
 // Keeps the field order of assets/template/results.json.
-using Json = nlohmann::ordered_json;
+using Json = hrt::tools::OrderedJson;
 
 constexpr std::size_t kTopK = 5;
 
 constexpr std::size_t kThreads = 8;
 
-// 4 decimals keep the file diffable; floats would otherwise print as 0.9100000262.
-auto round4(float value) -> double {
-  return std::round(static_cast<double>(value) * 1e4) / 1e4;
-}
+using hrt::tools::round4;
 
 // Every task fills the same fields; unused ones stay empty.
 auto create_result(const hrt::postprocess::ObjectBox& box) -> Json {
@@ -175,16 +174,11 @@ auto validate(const hrt::hrtc::AlgoParam& algo, const hrt::model::ImageModelOpti
   if (model == nullptr)
     return false;
   const auto batch = model->batch();
-  std::error_code ec;
-  auto paths = kitzoo::os::list_directory(dir, ec);
-  if (ec) {
-    KZ_LOG_ERROR("cannot list {}: {}", dir.string(), ec.message());
+  const auto listed =
+      hrt::tools::list_sorted_files(dir, [](const auto& p) -> bool { return cv::haveImageReader(p.string()); });
+  if (!listed)
     return false;
-  }
-  std::erase_if(paths, [](const auto& path) -> bool {
-    return !kitzoo::os::is_regular(path) || !cv::haveImageReader(path.string());
-  });
-  std::ranges::sort(paths);
+  const auto& paths = *listed;
 
   KZ_LOG_INFO("total images: {}, batch: {}", paths.size(), batch);
   std::atomic<std::size_t> done = 0;
@@ -316,7 +310,7 @@ auto main(int argc, char** argv) -> int {
   const std::filesystem::path model = args["model"].as<hrt::String>();
   const auto name = args["name"].as<hrt::String>();
   const std::filesystem::path input = args["input"].as<hrt::String>();
-  const auto package = model.extension() == ".json" ? hrt::hrtc::load_json(model) : hrt::hrtc::load(model);
+  const auto package = hrt::tools::load_package(model);
   if (!package)
     return 1;
   const auto* found = package->find(name);
@@ -326,9 +320,9 @@ auto main(int argc, char** argv) -> int {
   }
   auto algo = *found;
   if (args.count("engine") != 0U) {
-    const auto type = hrt::engine::engine_type_from(args["engine"].as<hrt::String>());
-    if (hrt::engine::engine_type_from(algo.engine.engine_type) != type) {
-      KZ_LOG_ERROR("algo {} has no {} engine", name, args["engine"].as<hrt::String>());
+    const auto expected = args["engine"].as<hrt::String>();
+    if (!hrt::tools::matches_engine(algo, expected)) {
+      KZ_LOG_ERROR("algo {} has no {} engine", name, expected);
       return 1;
     }
   }
@@ -386,18 +380,10 @@ auto main(int argc, char** argv) -> int {
     break;
   }
 
-  std::error_code ec;
-  auto dir = std::filesystem::absolute(input, ec).lexically_normal();
-  if (!dir.has_filename())
-    dir = dir.parent_path();
   const auto path = args.count("output") != 0U ? std::filesystem::path(args["output"].as<hrt::String>())
-                                               : dir.parent_path() / (dir.filename().string() + "_" + name + ".json");
-  ec.clear();
-  kitzoo::os::write_file(path, output.dump(2, ' ', false, Json::error_handler_t::replace) + "\n", ec);
-  if (ec) {
-    KZ_LOG_ERROR("cannot write {}: {}", path.string(), ec.message());
+                                               : hrt::tools::default_output_path(input, "_" + name + ".json");
+  if (!hrt::tools::write_json(path, output))
     return 1;
-  }
   KZ_LOG_INFO("{} images of {} written to {}", images.size(), name, path.string());
   return ok ? 0 : 1;
 }

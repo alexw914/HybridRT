@@ -15,29 +15,25 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <opencv2/imgcodecs.hpp>
+
+#include "common.hpp"
 
 namespace {
 
 // Keeps the field order of assets/template/ocr_results.json.
-using Json = nlohmann::ordered_json;
-
-// 4 decimals keep the file diffable; floats would otherwise print as 0.9100000262.
-auto round4(float value) -> double {
-  return std::round(static_cast<double>(value) * 1e4) / 1e4;
-}
+using Json = hrt::tools::OrderedJson;
 
 auto to_json(const hrt::postprocess::OcrResult& result) -> Json {
   Json results = Json::array();
   for (const auto& text : result) {
     results.push_back({{"text", text.text},
-                       {"x", round4(text.rect.x)},
-                       {"y", round4(text.rect.y)},
-                       {"width", round4(text.rect.width)},
-                       {"height", round4(text.rect.height)},
-                       {"detection_score", round4(text.detection_score)},
-                       {"recognition_score", round4(text.recognition_score)}});
+                       {"x", hrt::tools::round4(text.rect.x)},
+                       {"y", hrt::tools::round4(text.rect.y)},
+                       {"width", hrt::tools::round4(text.rect.width)},
+                       {"height", hrt::tools::round4(text.rect.height)},
+                       {"detection_score", hrt::tools::round4(text.detection_score)},
+                       {"recognition_score", hrt::tools::round4(text.recognition_score)}});
   }
   return results;
 }
@@ -87,7 +83,7 @@ auto main(int argc, char** argv) -> int {
 
   const std::filesystem::path model = args["model"].as<hrt::String>();
   const std::filesystem::path input = args["input"].as<hrt::String>();
-  const auto package = model.extension() == ".json" ? hrt::hrtc::load_json(model) : hrt::hrtc::load(model);
+  const auto package = hrt::tools::load_package(model);
   if (!package)
     return 1;
   hrt::Vector<hrt::hrtc::AlgoParam> algos;
@@ -100,10 +96,10 @@ auto main(int argc, char** argv) -> int {
     algos.push_back(*found);
   }
   if (args.count("engine") != 0U) {
-    const auto type = hrt::engine::engine_type_from(args["engine"].as<hrt::String>());
+    const auto expected = args["engine"].as<hrt::String>();
     for (const auto& algo : algos) {
-      if (hrt::engine::engine_type_from(algo.engine.engine_type) != type) {
-        KZ_LOG_ERROR("algo {} has no {} engine", algo.name, args["engine"].as<hrt::String>());
+      if (!hrt::tools::matches_engine(algo, expected)) {
+        KZ_LOG_ERROR("algo {} has no {} engine", algo.name, expected);
         return 1;
       }
     }
@@ -114,16 +110,11 @@ auto main(int argc, char** argv) -> int {
     KZ_LOG_ERROR("{}", problem);
   if (!problems.empty())
     return 1;
-  std::error_code ec;
-  auto paths = kitzoo::os::list_directory(input, ec);
-  if (ec || !kitzoo::os::is_dir(input)) {
-    KZ_LOG_ERROR("{} is not a directory", input.string());
+  const auto listed =
+      hrt::tools::list_sorted_files(input, [](const auto& p) -> bool { return cv::haveImageReader(p.string()); });
+  if (!listed)
     return 1;
-  }
-  std::erase_if(paths, [](const auto& path) -> bool {
-    return !kitzoo::os::is_regular(path) || !cv::haveImageReader(path.string());
-  });
-  std::ranges::sort(paths);
+  const auto& paths = *listed;
 
   // OcrModel is not thread-safe; images run one after another.
   const auto ocr = hrt::model::OcrModel::create(algos[0], algos[1]);
@@ -150,17 +141,10 @@ auto main(int argc, char** argv) -> int {
   KZ_LOG_INFO("total {:.1f} ms, {:.2f} ms per image, {}/{} images inferred", elapsed,
               paths.empty() ? 0.0 : elapsed / static_cast<double>(paths.size()), ran, paths.size());
 
-  auto dir = std::filesystem::absolute(input, ec).lexically_normal();
-  if (!dir.has_filename())
-    dir = dir.parent_path();
   const auto path = args.count("output") != 0U ? std::filesystem::path(args["output"].as<hrt::String>())
-                                               : dir.parent_path() / (dir.filename().string() + "_ocr.json");
-  ec.clear();
-  kitzoo::os::write_file(path, output.dump(2, ' ', false, Json::error_handler_t::replace) + "\n", ec);
-  if (ec) {
-    KZ_LOG_ERROR("cannot write {}: {}", path.string(), ec.message());
+                                               : hrt::tools::default_output_path(input, "_ocr.json");
+  if (!hrt::tools::write_json(path, output))
     return 1;
-  }
   KZ_LOG_INFO("{} images of OCR written to {}", images.size(), path.string());
   return ran == paths.size() ? 0 : 1;
 }
