@@ -39,6 +39,8 @@ protected:
   auto do_release() -> void override;
 
 private:
+  auto bind_host_tensors(bool input, const core::Buffers& buffers) -> bool;
+
   UniquePtr<MNN::Interpreter> interpreter_;
   MNN::Session* session_ = nullptr;
   Vector<MNN::Tensor*> input_tensors_;

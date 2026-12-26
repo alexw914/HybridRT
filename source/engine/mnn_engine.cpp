@@ -140,19 +140,7 @@ auto MnnEngine::set_inputs(const core::Buffers& inputs) -> bool {
     return true;
   if (!Engine::set_inputs(inputs))
     return false;
-  host_inputs_.clear();
-  for (std::size_t i = 0; i < inputs.size(); ++i) {
-    auto* data = inputs[i]->memory()->mutable_cpu();
-    if (data == nullptr || !inputs[i]->is_contiguous()) {
-      KZ_LOG_ERROR("mnn: input {} needs contiguous host memory", i);
-      host_inputs_.clear();
-      inputs_.clear();
-      return false;
-    }
-    host_inputs_.emplace_back(
-        MNN::Tensor::create(input_tensors_[i]->shape(), input_tensors_[i]->getType(), data, MNN::Tensor::CAFFE));
-  }
-  return true;
+  return bind_host_tensors(true, inputs);
 }
 
 auto MnnEngine::set_outputs(const core::Buffers& outputs) -> bool {
@@ -160,17 +148,24 @@ auto MnnEngine::set_outputs(const core::Buffers& outputs) -> bool {
     return true;
   if (!Engine::set_outputs(outputs))
     return false;
-  host_outputs_.clear();
-  for (std::size_t i = 0; i < outputs.size(); ++i) {
-    auto* data = outputs[i]->memory()->mutable_cpu();
-    if (data == nullptr || !outputs[i]->is_contiguous()) {
-      KZ_LOG_ERROR("mnn: output {} needs contiguous host memory", i);
-      host_outputs_.clear();
-      outputs_.clear();
+  return bind_host_tensors(false, outputs);
+}
+
+auto MnnEngine::bind_host_tensors(bool input, const core::Buffers& buffers) -> bool {
+  auto& host_tensors = input ? host_inputs_ : host_outputs_;
+  const auto& tensors = input ? input_tensors_ : output_tensors_;
+  auto& bound = input ? inputs_ : outputs_;
+  host_tensors.clear();
+  for (std::size_t i = 0; i < buffers.size(); ++i) {
+    auto* data = buffers[i]->memory()->mutable_cpu();
+    if (data == nullptr || !buffers[i]->is_contiguous()) {
+      KZ_LOG_ERROR("mnn: {} {} needs contiguous host memory", input ? "input" : "output", i);
+      host_tensors.clear();
+      bound.clear();
       return false;
     }
-    host_outputs_.emplace_back(
-        MNN::Tensor::create(output_tensors_[i]->shape(), output_tensors_[i]->getType(), data, MNN::Tensor::CAFFE));
+    host_tensors.emplace_back(
+        MNN::Tensor::create(tensors[i]->shape(), tensors[i]->getType(), data, MNN::Tensor::CAFFE));
   }
   return true;
 }

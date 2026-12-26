@@ -204,6 +204,7 @@ auto NcnnEngine::inference(core::Stream* stream) -> bool {
 
 auto NcnnEngine::do_release() -> void {
   input_mats_.clear();
+  input_refcounts_.reset();
   output_mats_.clear();
   input_indexes_.clear();
   output_indexes_.clear();

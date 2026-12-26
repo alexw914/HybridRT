@@ -176,11 +176,7 @@ auto OpenVinoEngine::clone() const -> UniquePtr<Engine> {
   if (!check_status(ov_compiled_model_create_infer_request(compiled_model_.get(), &cloned->request_),
                     "create cloned infer request"))
     return nullptr;
-  cloned->proto_ = proto_;
-  cloned->input_names_ = input_names_;
-  cloned->output_names_ = output_names_;
-  cloned->input_protos_ = input_protos_;
-  cloned->output_protos_ = output_protos_;
+  copy_metadata_to(*cloned);
   cloned->input_indexes_ = input_indexes_;
   cloned->output_indexes_ = output_indexes_;
   return cloned;
@@ -191,28 +187,7 @@ auto OpenVinoEngine::set_inputs(const core::Buffers& inputs) -> bool {
     return true;
   if (!Engine::set_inputs(inputs))
     return false;
-  release_tensors(input_tensors_);
-  input_tensors_.resize(inputs.size(), nullptr);
-  for (std::size_t i = 0; i < inputs.size(); ++i) {
-    auto* data = inputs[i]->memory()->mutable_cpu();
-    if (data == nullptr || !inputs[i]->is_contiguous()) {
-      KZ_LOG_ERROR("openvino: input {} needs contiguous host memory", i);
-      release_tensors(input_tensors_);
-      inputs_.clear();
-      return false;
-    }
-    const auto& proto = input_protos_[i];
-    if (!check_status(
-            ov_tensor_create_from_host_ptr(ov_type(proto.data_type), tensor_shape(proto), data, &input_tensors_[i]),
-            "create input tensor") ||
-        !check_status(ov_infer_request_set_input_tensor_by_index(request_, input_indexes_[i], input_tensors_[i]),
-                      "bind input tensor")) {
-      release_tensors(input_tensors_);
-      inputs_.clear();
-      return false;
-    }
-  }
-  return true;
+  return bind_tensors(true, inputs);
 }
 
 auto OpenVinoEngine::set_outputs(const core::Buffers& outputs) -> bool {
@@ -220,24 +195,35 @@ auto OpenVinoEngine::set_outputs(const core::Buffers& outputs) -> bool {
     return true;
   if (!Engine::set_outputs(outputs))
     return false;
-  release_tensors(output_tensors_);
-  output_tensors_.resize(outputs.size(), nullptr);
-  for (std::size_t i = 0; i < outputs.size(); ++i) {
-    auto* data = outputs[i]->memory()->mutable_cpu();
-    if (data == nullptr || !outputs[i]->is_contiguous()) {
-      KZ_LOG_ERROR("openvino: output {} needs contiguous host memory", i);
-      release_tensors(output_tensors_);
-      outputs_.clear();
+  return bind_tensors(false, outputs);
+}
+
+auto OpenVinoEngine::bind_tensors(bool input, const core::Buffers& buffers) -> bool {
+  auto& tensors = input ? input_tensors_ : output_tensors_;
+  const auto& protos = input ? input_protos_ : output_protos_;
+  const auto& indexes = input ? input_indexes_ : output_indexes_;
+  auto& bound = input ? inputs_ : outputs_;
+  const auto kind = input ? std::string_view{"input"} : std::string_view{"output"};
+  release_tensors(tensors);
+  tensors.resize(buffers.size(), nullptr);
+  for (std::size_t i = 0; i < buffers.size(); ++i) {
+    auto* data = buffers[i]->memory()->mutable_cpu();
+    if (data == nullptr || !buffers[i]->is_contiguous()) {
+      KZ_LOG_ERROR("openvino: {} {} needs contiguous host memory", kind, i);
+      release_tensors(tensors);
+      bound.clear();
       return false;
     }
-    const auto& proto = output_protos_[i];
-    if (!check_status(
-            ov_tensor_create_from_host_ptr(ov_type(proto.data_type), tensor_shape(proto), data, &output_tensors_[i]),
-            "create output tensor") ||
-        !check_status(ov_infer_request_set_output_tensor_by_index(request_, output_indexes_[i], output_tensors_[i]),
-                      "bind output tensor")) {
-      release_tensors(output_tensors_);
-      outputs_.clear();
+    const auto& proto = protos[i];
+    const auto create_op = input ? "create input tensor" : "create output tensor";
+    const auto bind_op = input ? "bind input tensor" : "bind output tensor";
+    if (!check_status(ov_tensor_create_from_host_ptr(ov_type(proto.data_type), tensor_shape(proto), data, &tensors[i]),
+                      create_op) ||
+        !check_status(input ? ov_infer_request_set_input_tensor_by_index(request_, indexes[i], tensors[i])
+                            : ov_infer_request_set_output_tensor_by_index(request_, indexes[i], tensors[i]),
+                      bind_op)) {
+      release_tensors(tensors);
+      bound.clear();
       return false;
     }
   }
@@ -258,7 +244,7 @@ auto OpenVinoEngine::read_io(bool input) -> bool {
     return false;
   }
 
-  Vector<Pair<String, std::size_t>> names;
+  Map<String, Pair<std::size_t, core::BufferProto>> ordered;
   auto& tensor_names = input ? input_names_ : output_names_;
   auto& protos = input ? input_protos_ : output_protos_;
   auto& indexes = input ? input_indexes_ : output_indexes_;
@@ -296,22 +282,17 @@ auto OpenVinoEngine::read_io(bool input) -> bool {
       KZ_LOG_ERROR("openvino: {} {} has a dynamic or empty dimension", input ? "input" : "output", i);
       return false;
     }
-    names.emplace_back(tensor_name, i);
-    protos.push_back({core::MemoryType::Cpu, *type, dims, core::contiguous_stride(dims, *type)});
+    ordered.emplace(tensor_name, Pair<std::size_t, core::BufferProto>{
+                                     i, {core::MemoryType::Cpu, *type, dims, core::contiguous_stride(dims, *type)}});
   }
 
-  Vector<std::size_t> order(count);
-  for (std::size_t i = 0; i < count; ++i)
-    order[i] = i;
-  std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return names[a].first < names[b].first; });
-  auto sorted_protos = protos;
-  protos.clear();
   tensor_names.clear();
   indexes.clear();
-  for (const auto i : order) {
-    tensor_names.push_back(names[i].first);
-    indexes.push_back(names[i].second);
-    protos.push_back(sorted_protos[i]);
+  protos.clear();
+  for (auto& [name, entry] : ordered) {
+    tensor_names.push_back(name);
+    indexes.push_back(entry.first);
+    protos.push_back(std::move(entry.second));
   }
   return true;
 }

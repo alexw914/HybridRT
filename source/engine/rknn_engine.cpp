@@ -11,7 +11,6 @@
 
 #include <cstring>
 #include <dlfcn.h>
-#include <functional>
 #include <optional>
 
 #include "include/core/config.hpp"
@@ -243,11 +242,7 @@ auto RknnEngine::clone() const -> UniquePtr<Engine> {
   status = rknn_set_core_mask(cloned->context_, core_mask_);
   KZ_CHECK_RETURN(status == RKNN_SUCC, nullptr, "rknn: rknn_set_core_mask failed on clone: {}", status);
   cloned->core_mask_ = core_mask_;
-  cloned->proto_ = proto_;
-  cloned->input_names_ = input_names_;
-  cloned->output_names_ = output_names_;
-  cloned->input_protos_ = input_protos_;
-  cloned->output_protos_ = output_protos_;
+  copy_metadata_to(*cloned);
   cloned->input_attrs_ = input_attrs_;
   cloned->output_attrs_ = output_attrs_;
   cloned->output_mems_.reserve(output_attrs_.size());

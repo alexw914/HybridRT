@@ -40,6 +40,8 @@ protected:
   auto do_release() -> void override;
 
 private:
+  auto bind_tensors(bool input, const core::Buffers& buffers) -> bool;
+
   auto read_io(bool input) -> bool;
 
   SharedPtr<ov_core_t> core_;

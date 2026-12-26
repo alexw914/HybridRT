@@ -12,7 +12,6 @@
 #include <kitzoo/log/logger.hpp>
 
 #include <algorithm>
-#include <charconv>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -22,6 +21,7 @@
 #include "include/core/config.hpp"
 
 #if defined(_WIN32) && __has_include(<dml_provider_factory.h>)
+#include <charconv>
 #include <dml_provider_factory.h>
 #define HRT_ORT_DML
 #endif
@@ -226,10 +226,8 @@ auto OrtEngine::do_initialize(const hrtc::EngineParam& param, const kitzoo::json
   for (const auto& library : custom_op_libraries) {
     // Optional: a model that needs the operators fails to load without them.
     const std::filesystem::path path(library);
-    if (auto* status = api_->RegisterCustomOpsLibrary_V2(session_options, path.c_str()); status != nullptr) {
-      KZ_LOG_WARN("onnxruntime: skipping custom op library {}: {}", library, api_->GetErrorMessage(status));
-      api_->ReleaseStatus(status);
-    }
+    if (const auto message = error(api_->RegisterCustomOpsLibrary_V2(session_options, path.c_str())); !message.empty())
+      KZ_LOG_WARN("onnxruntime: skipping custom op library {}: {}", library, message);
   }
   // A speed preference: a provider the runtime lacks or cannot start, such as CUDA without its
   // libraries, leaves the session on the CPU provider.
@@ -350,7 +348,7 @@ auto OrtEngine::read_io(bool input) -> bool {
       return false;
 
     auto type = data_type(element_type);
-    // ponytail: dynamic dims are fixed once at load; varying them per run needs rebinding resized buffers.
+    // Dynamic dims are fixed once at load; varying them per run needs rebinding resized buffers.
     KZ_CHECK_RETURN(type.has_value(), false, "onnxruntime: tensor {} has an unsupported type", names[index]);
     out_names.push_back(names[index]);
     out_protos.push_back({core::MemoryType::Cpu, *type, shape, {}});

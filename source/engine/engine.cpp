@@ -206,4 +206,12 @@ auto Engine::same_outputs(const core::Buffers& outputs) const -> bool {
   return !outputs_.empty() && outputs_ == outputs;
 }
 
+auto Engine::copy_metadata_to(Engine& dst) const -> void {
+  dst.proto_ = proto_;
+  dst.input_names_ = input_names_;
+  dst.output_names_ = output_names_;
+  dst.input_protos_ = input_protos_;
+  dst.output_protos_ = output_protos_;
+}
+
 } // namespace hrt::engine

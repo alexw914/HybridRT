@@ -101,6 +101,8 @@ public:
 protected:
   Engine() = default;
 
+  auto copy_metadata_to(Engine& dst) const -> void;
+
   virtual auto do_initialize(const hrtc::EngineParam& param, const kitzoo::json::Json& config) -> bool = 0;
 
   virtual auto do_release() -> void = 0;

@@ -129,6 +129,14 @@ auto tensor_shape(const nvinfer1::Dims& dims) -> core::Shape {
   return core::Shape(dims.d, dims.d + dims.nbDims);
 }
 
+auto to_dims(const core::Shape& shape) -> nvinfer1::Dims {
+  nvinfer1::Dims dims{};
+  dims.nbDims = static_cast<std::int32_t>(shape.size());
+  for (std::size_t d = 0; d < shape.size(); ++d)
+    dims.d[d] = static_cast<std::remove_reference_t<decltype(dims.d[0])>>(shape[d]);
+  return dims;
+}
+
 } // namespace
 
 TensorRTEngine::~TensorRTEngine() {
@@ -186,12 +194,8 @@ auto TensorRTEngine::do_initialize(const hrtc::EngineParam& param, const kitzoo:
     KZ_CHECK_RETURN(!core::is_dynamic(shape), false,
                     "tensorrt: input {} has dynamic dims other than the batch; set config.input_shapes",
                     input_names_[i]);
-    nvinfer1::Dims dims{};
-    dims.nbDims = static_cast<std::int32_t>(shape.size());
-    for (std::size_t d = 0; d < shape.size(); ++d)
-      dims.d[d] = static_cast<std::remove_reference_t<decltype(dims.d[0])>>(shape[d]);
     // Reports dims outside the profile through the logger.
-    KZ_CHECK_RETURN(context_->setInputShape(input_names_[i].c_str(), dims), false,
+    KZ_CHECK_RETURN(context_->setInputShape(input_names_[i].c_str(), to_dims(shape)), false,
                     "tensorrt: input {} shape is outside the engine's optimization profile", input_names_[i]);
   }
   for (std::size_t i = 0; i < output_protos_.size(); ++i) {
@@ -235,18 +239,9 @@ auto TensorRTEngine::clone() const -> UniquePtr<Engine> {
   cloned->engine_ = engine_;
   cloned->context_.reset(engine_->createExecutionContext());
   KZ_CHECK_RETURN(cloned->context_ != nullptr, nullptr, "tensorrt: failed to create cloned execution context");
-  cloned->proto_ = proto_;
-  cloned->input_names_ = input_names_;
-  cloned->output_names_ = output_names_;
-  cloned->input_protos_ = input_protos_;
-  cloned->output_protos_ = output_protos_;
+  copy_metadata_to(*cloned);
   for (std::size_t i = 0; i < input_protos_.size(); ++i) {
-    const auto& shape = input_protos_[i].shape;
-    nvinfer1::Dims dims{};
-    dims.nbDims = static_cast<std::int32_t>(shape.size());
-    for (std::size_t d = 0; d < shape.size(); ++d)
-      dims.d[d] = static_cast<std::remove_reference_t<decltype(dims.d[0])>>(shape[d]);
-    KZ_CHECK_RETURN(cloned->context_->setInputShape(input_names_[i].c_str(), dims), nullptr,
+    KZ_CHECK_RETURN(cloned->context_->setInputShape(input_names_[i].c_str(), to_dims(input_protos_[i].shape)), nullptr,
                     "tensorrt: failed to set input {} shape on cloned context", input_names_[i]);
   }
   cloned->input_staging_.resize(input_protos_.size());
