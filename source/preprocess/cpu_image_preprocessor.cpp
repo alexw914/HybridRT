@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <opencv2/imgproc.hpp>
 
+#include "include/preprocess/common.hpp"
+
 namespace hrt::preprocess {
 
 namespace {
@@ -44,11 +46,6 @@ auto image_layout(core::ImageFormat format) -> Layout {
     break;
   }
   return Layout::Unsupported;
-}
-
-auto is_rgb(core::ImageFormat format) -> bool {
-  return format == core::ImageFormat::InterRgb || format == core::ImageFormat::PlanarRgb ||
-         format == core::ImageFormat::InterRgba;
 }
 
 auto opencv_depth(core::DataType type) -> int {
@@ -121,11 +118,6 @@ auto yuv_to_bgr_code(core::ImageFormat format) -> int {
   default:
     return cv::COLOR_YUV2BGR_YV12;
   }
-}
-
-auto is_identity(const Array<float, 3>& mean, const Array<float, 3>& stddev) -> bool {
-  return std::all_of(mean.begin(), mean.end(), [](float v) -> bool { return v == 0.0F; }) &&
-         std::all_of(stddev.begin(), stddev.end(), [](float v) -> bool { return v == 1.0F; });
 }
 
 // Top-left `size` part of `buffer`, which grows to hold it and is otherwise reused.

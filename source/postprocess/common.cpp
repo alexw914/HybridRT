@@ -10,7 +10,6 @@
 #include <kitzoo/log/logger.hpp>
 
 #include <algorithm>
-#include <numeric>
 
 // The vector int8 dequantization follows the target: AArch64 NEON, SSE2 on
 // x86, the scalar loop elsewhere.
@@ -449,12 +448,12 @@ auto dequantize_values(const std::int8_t* in, std::size_t count, float scale, st
     out[i] = core::dequantize(in[i], scale, zero_point);
 }
 
-} // namespace
-
 auto sample_bytes(const core::Buffer& output) -> std::size_t {
   const auto& stride = output.stride();
   return stride.size() > 1 ? stride[1] : stride[0] / static_cast<std::size_t>(output.shape()[0]);
 }
+
+} // namespace
 
 auto sample_data(const core::Buffer& output, std::size_t index) -> const void* {
   return static_cast<const std::byte*>(output.memory()->cpu()) + index * sample_bytes(output);

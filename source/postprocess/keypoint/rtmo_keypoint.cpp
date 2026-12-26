@@ -29,7 +29,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(RtmoKeypointParam, confidence_th
 
 // Outputs, in either order: boxes [1, M, 5] (x1, y1, x2, y2, score) and
 // keypoints [1, M, K, 3] (x, y, visibility score), in network-input pixels,
-// for the M highest-scoring candidates before NMS (see assets/template/rtmo_fix_outputs.py).
+// for the M highest-scoring candidates before NMS.
 class RtmoKeypoint final : public KeypointPostprocessor {
 public:
   auto init(const kitzoo::json::Json& config, const engine::Engine& engine) -> bool override {

@@ -12,15 +12,11 @@
 #include <cmath>
 
 #include "include/backend/cuda/cuda_common.hpp"
-#include "include/backend/cuda/kernels/image_kernels.hpp"
+#include "include/preprocess/common.hpp"
 
 namespace hrt::preprocess {
 
 namespace {
-
-auto is_rgb(core::ImageFormat format) -> bool {
-  return format == core::ImageFormat::InterRgb || format == core::ImageFormat::PlanarRgb;
-}
 
 auto is_interleaved(core::ImageFormat format) -> bool {
   return format == core::ImageFormat::InterBgr || format == core::ImageFormat::InterRgb;
@@ -49,11 +45,6 @@ auto input_format(core::ImageFormat format) -> std::optional<backend::InputForma
   default:
     return std::nullopt;
   }
-}
-
-auto is_identity(const Array<float, 3>& mean, const Array<float, 3>& stddev) -> bool {
-  return std::all_of(mean.begin(), mean.end(), [](float v) -> bool { return v == 0.0F; }) &&
-         std::all_of(stddev.begin(), stddev.end(), [](float v) -> bool { return v == 1.0F; });
 }
 
 // Bytes between rows: stride[2] for planar/gray images ({C, H, W}), stride[1] for interleaved and YUV ones.
@@ -143,12 +134,9 @@ auto CudaImagePreprocessor::supports_fused(const core::Image& dst, const core::I
 
 auto CudaImagePreprocessor::fused(core::Image& dst, const ImageTransform& transform, const core::Image& src,
                                   const ImagePreprocessorParam& param, core::Stream* stream) -> bool {
-  const auto preprocess_param = create_preprocess_param(dst, transform, src, param, stream);
-  if (!preprocess_param)
-    return false;
-  const auto status = backend::launch_cuda_preprocess(&*preprocess_param, 1, backend::cuda_stream(stream));
-  KZ_CHECK_RETURN(status == cudaSuccess, false, "cuda: preprocess kernel failed: {}", cudaGetErrorString(status));
-  return true;
+  core::Image* output = &dst;
+  const core::Image* input = &src;
+  return fused_batch({&output, 1}, {&transform, 1}, {&input, 1}, param, stream);
 }
 
 auto CudaImagePreprocessor::fused_batch(std::span<core::Image* const> dsts, std::span<const ImageTransform> transforms,

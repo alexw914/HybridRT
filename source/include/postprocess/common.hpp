@@ -57,9 +57,6 @@ auto check_yolo26_heads(Yolo26Param& param, const engine::Engine& engine, std::s
 // Whether rotated boxes can retain their angle under this source mapping.
 auto check_rotated_transform(const preprocess::ImageTransform& transform) -> bool;
 
-// Bytes between consecutive samples of a batched host output.
-auto sample_bytes(const core::Buffer& output) -> std::size_t;
-
 // Host address of sample `index` of a batched host output, read in place.
 auto sample_data(const core::Buffer& output, std::size_t index) -> const void*;
 

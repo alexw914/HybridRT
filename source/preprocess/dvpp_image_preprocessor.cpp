@@ -83,13 +83,13 @@ DvppImagePreprocessor::DvppImagePreprocessor() {
     return;
   hi_vpc_chn_attr attr{};
   hi_vpc_chn channel = 0;
-  // Not fatal: without a channel supports() is false and the CPU takes over.
+  // Not fatal: create() returns nullptr without a channel so the caller falls back to CPU.
   const auto status = hi_mpi_vpc_sys_create_chn(&channel, &attr);
   KZ_CHECK_RETURN(status == ACL_SUCCESS, , "dvpp: hi_mpi_vpc_sys_create_chn failed: 0x{:X}",
                   static_cast<unsigned int>(status));
   channel_ = channel;
   // A channel can open where the media service cannot run, so prove VPC works once; a
-  // failure here leaves supports() false and the CPU operators take over.
+  // failure here clears channel_ so create() returns nullptr and the caller falls back to CPU.
   const core::Image src(core::MemoryType::Dvpp, core::ImageFormat::InterBgr, core::DataType::Uint8, {64, 64});
   core::Image dst(core::MemoryType::Dvpp, core::ImageFormat::InterBgr, core::DataType::Uint8, {32, 32});
   const ImageTransform transform{.dst_roi = {0, 0, 32, 32}, .src_roi = {0, 0, 64, 64}, .input_size = {32, 32}};

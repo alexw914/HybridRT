@@ -230,6 +230,8 @@ protected:
   }
 
 private:
+  // Bins normalized by the bin count, as mmpose divides them by the split
+  // ratio (bins = input size * ratio); score min(max x, max y).
   static auto decode_simcc(Vector<Keypoint>& points, const Vector<OutputValues>& data, const core::Buffers& outputs)
       -> void {
     const auto count = outputs[0]->shape()[1];
@@ -354,9 +356,6 @@ private:
     x -= offset_x;
     y -= offset_y;
   }
-
-  // Bins normalized by the bin count, as mmpose divides them by the split
-  // ratio (bins = input size * ratio); score min(max x, max y).
 
   GeneralKeypointParam param_;
   Vector<core::Buffer> scratch_;

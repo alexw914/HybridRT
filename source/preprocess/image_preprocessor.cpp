@@ -13,6 +13,7 @@
 #include <cmath>
 #include <opencv2/core/utility.hpp>
 
+#include "include/preprocess/common.hpp"
 #include "include/preprocess/cpu_image_preprocessor.hpp"
 
 #ifdef __APPLE__
@@ -64,21 +65,11 @@ auto is_same_layout(core::ImageFormat a, core::ImageFormat b) -> bool {
   return family(a) == family(b);
 }
 
-auto is_rgb(core::ImageFormat format) -> bool {
-  return format == core::ImageFormat::InterRgb || format == core::ImageFormat::PlanarRgb ||
-         format == core::ImageFormat::InterRgba;
-}
-
 // `color`, given in the channel order of the input `dst`, in the channel order of `image`.
 auto ordered_color(const Array<float, 3>& color, const core::Image& image, const core::Image& dst) -> Array<float, 3> {
   if (is_rgb(image.format()) == is_rgb(dst.format()))
     return color;
   return {color[2], color[1], color[0]};
-}
-
-auto is_identity(const Array<float, 3>& mean, const Array<float, 3>& stddev) -> bool {
-  return std::all_of(mean.begin(), mean.end(), [](float v) -> bool { return v == 0.0F; }) &&
-         std::all_of(stddev.begin(), stddev.end(), [](float v) -> bool { return v == 1.0F; });
 }
 
 auto scaled(core::Size size, double scale) -> core::Size {

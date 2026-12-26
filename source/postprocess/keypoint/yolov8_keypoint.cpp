@@ -49,7 +49,6 @@ public:
     if (!check_yolov8_heads(heads, engine, param_.keypoint_num * kKeypointValues))
       return false;
     param_.strides = std::move(heads.strides);
-    param_.reg_max = heads.reg_max;
     param_.confidence_threshold = heads.confidence_threshold;
     param_.iou_threshold = heads.iou_threshold;
     // Scores are compared as logits so most cells skip the sigmoid.

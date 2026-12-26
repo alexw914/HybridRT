@@ -15,8 +15,6 @@
 #include <kitzoo/core/macro.hpp>
 #include <kitzoo/json/reader.hpp>
 
-#include <string_view>
-
 namespace hrt::postprocess {
 
 // Postprocessing runs on the host: outputs without host memory are copied to

@@ -15,6 +15,7 @@
 #include <limits>
 
 #include "include/backend/metal/kernels/image_kernel.hpp"
+#include "include/preprocess/common.hpp"
 
 namespace hrt::preprocess {
 
@@ -104,7 +105,7 @@ auto MetalImagePreprocessor::supports_fused(const core::Image& dst, const core::
                                             const ImagePreprocessorParam& param) const -> bool {
   return supports(ImageOperation::Fused, dst, src) &&
          (dst.data_type() == core::DataType::Float32 || param.normalize_type == NormalizeType::None ||
-          (param.mean == Array<float, 3>{0, 0, 0} && param.std == Array<float, 3>{1, 1, 1}));
+          is_identity(param.mean, param.std));
 }
 
 auto MetalImagePreprocessor::fused(core::Image& dst, const ImageTransform& transform, const core::Image& src,
@@ -176,9 +177,7 @@ auto MetalImagePreprocessor::fused_batch(std::span<core::Image* const> dsts, std
       params.origin_y = yuv ? static_cast<std::uint32_t>(from.y) : 0;
       params.chroma = yuv ? static_cast<std::uint32_t>(src_stride * static_cast<std::size_t>(src.size().height)) : 0;
       params.float_output = dst.data_type() == core::DataType::Float32;
-      params.swap =
-          !gray && ((src.format() == core::ImageFormat::InterRgb) !=
-                    (dst.format() == core::ImageFormat::PlanarRgb || dst.format() == core::ImageFormat::InterRgb));
+      params.swap = !gray && (is_rgb(src.format()) != is_rgb(dst.format()));
       params.interpolation = param.interpolation_mode == InterpolationMode::Nearest ? 1U
                              : param.interpolation_mode == InterpolationMode::Cubic ? 2U
                                                                                     : 0U;

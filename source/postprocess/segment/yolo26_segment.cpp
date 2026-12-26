@@ -54,7 +54,7 @@ public:
                    core::logit);
     mask_logit_ = core::logit(param_.mask_threshold);
     layout_ = engine.proto().output_layout;
-    tables_.resize(engine.output_protos().size());
+    tables_.resize(outputs_.heads.size());
     return true;
   }
 

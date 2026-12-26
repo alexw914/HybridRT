@@ -137,7 +137,7 @@ public:
     return true;
   }
 
-  // No parameters besides num and type.
+  // No parameters besides type.
   KZ_NODISCARD auto check_config(const kitzoo::json::Json& config) const -> Vector<String> override {
     core::Problems problems;
     core::check_json(config, kitzoo::json::Json::object(), "postprocess", {"type"}, problems);

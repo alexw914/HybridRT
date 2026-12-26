@@ -49,8 +49,6 @@ public:
         find_raw_segment_outputs(engine, param_.strides, box_channels, param_.class_num, "yolov8_segment");
     if (!outputs)
       return false;
-    KZ_CHECK_RETURN(param_.reg_max == 0 || param_.reg_max == box_channels / 4, false,
-                    "yolov8_segment: configured reg_max does not match output channels");
     param_.reg_max = box_channels / 4;
     outputs_ = *outputs;
     // Scores are compared as logits so most cells skip the sigmoid.
@@ -59,7 +57,7 @@ public:
                    core::logit);
     mask_logit_ = core::logit(param_.mask_threshold);
     layout_ = engine.proto().output_layout;
-    tables_.resize(engine.output_protos().size());
+    tables_.resize(outputs_.heads.size());
     return true;
   }
 
