@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 
 #include "include/postprocess/common.hpp"
 #include "include/postprocess/postprocessor_creators.hpp"
@@ -18,6 +17,27 @@
 namespace hrt::postprocess {
 
 namespace {
+
+enum class DetrOutputFormat {
+  Combined,
+  Separate,
+};
+
+NLOHMANN_JSON_SERIALIZE_ENUM(DetrOutputFormat, {
+                                                   {DetrOutputFormat::Combined, "combined"},
+                                                   {DetrOutputFormat::Separate, "separate"},
+                                               })
+
+struct DetrParam {
+  unsigned int class_num = 0;
+  Vector<float> confidence_threshold;
+  DetrOutputFormat output_format = DetrOutputFormat::Combined;
+  ScoreActivation score_activation = ScoreActivation::None;
+  int background_class = -1;
+};
+
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(DetrParam, class_num, confidence_threshold, output_format,
+                                                score_activation, background_class)
 
 class DetrDetect final : public DetectPostprocessor {
 public:
@@ -72,28 +92,21 @@ protected:
         continue;
       for (std::size_t c = 0; c < score_channels_; ++c)
         logits_[c] = scores.at(i, score_first + static_cast<std::int64_t>(c));
-      const auto* logits = logits_.data();
-      float max_logit = std::numeric_limits<float>::lowest();
-      float denominator = 0.0F;
       if (param_.score_activation == ScoreActivation::Softmax) {
-        if (!std::all_of(logits, logits + score_channels_, [](float value) -> bool { return std::isfinite(value); }))
+        if (!std::all_of(logits_.begin(), logits_.end(), [](float value) -> bool { return std::isfinite(value); }))
           continue;
-        max_logit = *std::max_element(logits, logits + score_channels_);
-        for (std::size_t c = 0; c < score_channels_; ++c)
-          denominator += std::exp(logits[c] - max_logit);
+        core::softmax(logits_);
       }
       std::size_t cls = 0;
       float score = -1.0F;
       for (std::size_t c = 0; c < score_channels_; ++c) {
         if (param_.background_class >= 0 && c == static_cast<std::size_t>(param_.background_class))
           continue;
-        auto value = logits[c];
+        auto value = logits_[c];
         if (!std::isfinite(value))
           continue;
         if (param_.score_activation == ScoreActivation::Sigmoid)
           value = core::sigmoid(value);
-        else if (param_.score_activation == ScoreActivation::Softmax)
-          value = std::exp(value - max_logit) / denominator;
         if (value > score) {
           cls = c - (param_.background_class >= 0 && c > static_cast<std::size_t>(param_.background_class) ? 1U : 0U);
           score = value;

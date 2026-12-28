@@ -17,9 +17,9 @@ endif ()
 
 file(READ ${NCNN_ROOT}/include/ncnn/platform.h NCNN_PLATFORM_H)
 # read ncnn version, format is NCNN_VERSION_STRING "1.0.20230023"
-string(REGEX MATCH "NCNN_VERSION_STRING \"([0-9]+\\.[0-9]+\\.[0-9]+)\"" NCNN_VERSION_STRING ${NCNN_PLATFORM_H})
-string(REGEX REPLACE "NCNN_VERSION_STRING \"([0-9]+\\.[0-9]+\\.[0-9]+)\"" "\\1" NCNN_VERSION ${NCNN_VERSION_STRING})
-if (NOT NCNN_VERSION)
+if (NCNN_PLATFORM_H MATCHES "NCNN_VERSION_STRING \"([0-9]+\\.[0-9]+\\.[0-9]+)\"")
+  set(NCNN_VERSION "${CMAKE_MATCH_1}")
+else ()
   set(NCNN_VERSION "unknown")
 endif ()
 

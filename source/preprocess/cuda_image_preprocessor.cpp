@@ -103,17 +103,14 @@ auto create_preprocess_param(const core::Image& dst, const ImageTransform& trans
                                                              : backend::ResizeInterpolation::Linear;
   // As the CPU flow: YUV converts to BGR, and padding is the default color, in input channel order, as a uint8
   // pixel, normalized unless only the ROI is.
-  const auto normalize = param.normalize_type != NormalizeType::None && !is_identity(param.mean, param.std);
   const auto swap = is_rgb(src.format()) != is_rgb(dst.format());
   for (int i = 0; i < 3; ++i) {
     const auto c = static_cast<std::size_t>(i);
-    const auto alpha = normalize ? 1.0 / static_cast<double>(param.std[c]) : 1.0;
-    const auto beta = normalize ? -static_cast<double>(param.mean[c]) * alpha : 0.0;
-    const auto pad = std::clamp(std::nearbyint(static_cast<double>(param.pad_value[c])), 0.0, 255.0);
+    const auto norm = channel_normalization(param, c);
     preprocess_param.channel[c] = swap ? 2 - i : i;
-    preprocess_param.alpha[c] = static_cast<float>(alpha);
-    preprocess_param.beta[c] = static_cast<float>(beta);
-    preprocess_param.pad[c] = static_cast<float>(param.normalize_type == NormalizeType::Roi ? pad : pad * alpha + beta);
+    preprocess_param.alpha[c] = static_cast<float>(norm.alpha);
+    preprocess_param.beta[c] = static_cast<float>(norm.beta);
+    preprocess_param.pad[c] = static_cast<float>(norm.pad);
   }
   return preprocess_param;
 }

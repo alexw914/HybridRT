@@ -1,8 +1,8 @@
 // -----------------------------------------------------------------------------
 // HybridRT | C++20 Model Inference Framework
 // File: source/include/postprocess/postprocessor_params.hpp
-// Description: Declares the "postprocess" config sections shared by the YOLO and
-//              DETR decoders.
+// Description: Declares the "postprocess" config sections shared across
+//              decoders.
 // -----------------------------------------------------------------------------
 
 #ifndef HRT_POSTPROCESS_POSTPROCESSOR_PARAMS_HPP
@@ -56,16 +56,6 @@ struct GeneralDetectParam {
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(GeneralDetectParam, class_num, confidence_threshold, iou_threshold)
 
-enum class DetrOutputFormat {
-  Combined,
-  Separate,
-};
-
-NLOHMANN_JSON_SERIALIZE_ENUM(DetrOutputFormat, {
-                                                   {DetrOutputFormat::Combined, "combined"},
-                                                   {DetrOutputFormat::Separate, "separate"},
-                                               })
-
 enum class ScoreActivation {
   None,
   Sigmoid,
@@ -77,17 +67,6 @@ NLOHMANN_JSON_SERIALIZE_ENUM(ScoreActivation, {
                                                   {ScoreActivation::Sigmoid, "sigmoid"},
                                                   {ScoreActivation::Softmax, "softmax"},
                                               })
-
-struct DetrParam {
-  unsigned int class_num = 0;
-  Vector<float> confidence_threshold;
-  DetrOutputFormat output_format = DetrOutputFormat::Combined;
-  ScoreActivation score_activation = ScoreActivation::None;
-  int background_class = -1;
-};
-
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(DetrParam, class_num, confidence_threshold, output_format,
-                                                score_activation, background_class)
 
 } // namespace hrt::postprocess
 

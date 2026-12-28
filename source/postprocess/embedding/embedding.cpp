@@ -22,7 +22,7 @@ public:
       return false;
     KZ_CHECK_RETURN(engine.output_protos().size() == 1, false, "postprocess: Embedding needs one engine output, got {}",
                     engine.output_protos().size());
-    scratch_ = create_scratch(engine);
+    scratch_ = std::move(create_scratch(engine).front());
     return true;
   }
 
@@ -35,13 +35,13 @@ public:
 protected:
   auto decode(EmbeddingResult& result, const core::Buffers& outputs, std::size_t index,
               const preprocess::ImageTransform& /*transform*/) -> bool override {
-    const auto* data = sample_floats(*outputs.front(), index, scratch_[0]);
+    const auto* data = sample_floats(*outputs.front(), index, scratch_);
     result.assign(data, data + sample_volume(*outputs.front()));
     return true;
   }
 
 private:
-  Vector<core::Buffer> scratch_;
+  core::Buffer scratch_{core::MemoryType::Cpu, core::DataType::Float32};
 };
 
 } // namespace

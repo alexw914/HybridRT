@@ -7,7 +7,6 @@
 #include <kitzoo/core/macro.hpp>
 
 #include <algorithm>
-#include <cmath>
 
 #include "include/postprocess/common.hpp"
 #include "include/postprocess/postprocessor_creators.hpp"
@@ -45,18 +44,10 @@ protected:
     for (std::size_t i = 0; i < outputs.size(); ++i) {
       const auto* data = sample_floats(*outputs[i], index, scratch_[i]);
       auto& scores = result.emplace_back(data, data + sample_volume(*outputs[i]));
-      if (activation_ == ScoreActivation::Sigmoid) {
+      if (activation_ == ScoreActivation::Sigmoid)
         std::transform(scores.begin(), scores.end(), scores.begin(), core::sigmoid);
-      } else if (activation_ == ScoreActivation::Softmax && !scores.empty()) {
-        const auto max = *std::max_element(scores.begin(), scores.end());
-        float sum = 0.0F;
-        for (auto& score : scores) {
-          score = std::exp(score - max);
-          sum += score;
-        }
-        for (auto& score : scores)
-          score /= sum;
-      }
+      else if (activation_ == ScoreActivation::Softmax)
+        core::softmax(scores);
     }
     return true;
   }

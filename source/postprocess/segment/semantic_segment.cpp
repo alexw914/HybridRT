@@ -131,9 +131,12 @@ public:
     KZ_CHECK_RETURN(type == core::DataType::Float32 || type == core::DataType::Int8 || (labels && channels == 1), false,
                     "semantic_segment: needs float32 or int8 scores, or int32 or int64 labels in one channel");
     // Contiguous multi-channel int8 scores are ranked in place.
-    scratch_.assign(1, core::Buffer(core::MemoryType::Cpu, core::DataType::Float32));
-    if (type == core::DataType::Int8 && (channels == 1 || !outputs[0].stride.empty()))
-      scratch_[0].reshape(outputs[0].shape);
+    scratch_ = core::Buffer(core::MemoryType::Cpu, core::DataType::Float32);
+    if (type == core::DataType::Int8 && (channels == 1 || !outputs[0].stride.empty())) {
+      auto shape = outputs[0].shape;
+      shape[0] = 1;
+      scratch_.reshape(shape);
+    }
     return true;
   }
 
@@ -242,7 +245,7 @@ private:
       argmax_channels(static_cast<const std::int8_t*>(sample_data(output, index)), channels, plane, out);
       return true;
     }
-    const auto* data = sample_floats(output, index, scratch_[0]);
+    const auto* data = sample_floats(output, index, scratch_);
     if (channels == 1) {
       for (std::size_t i = 0; i < plane; ++i)
         out[i] = static_cast<std::uint16_t>(std::lround(data[i]));
@@ -252,7 +255,7 @@ private:
     return true;
   }
 
-  Vector<core::Buffer> scratch_;
+  core::Buffer scratch_{core::MemoryType::Cpu, core::DataType::Float32};
   cv::Mat labels_;
   Vector<int> columns_;
   Vector<int> rows_;

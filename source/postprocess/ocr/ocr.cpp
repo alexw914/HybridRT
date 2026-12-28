@@ -114,7 +114,7 @@ public:
     const auto& outputs = engine.output_protos();
     KZ_CHECK_RETURN(outputs.size() == 1, false, "Ocr: expected one output");
     shape_ = outputs[0].shape;
-    scratch_ = create_scratch(engine);
+    scratch_ = std::move(create_scratch(engine).front());
     if (detection_) {
       det_ = config.get<DetectionParam>();
       KZ_CHECK_RETURN(engine.proto().output_layout == engine::DataLayout::Nchw && shape_.size() == 4 &&
@@ -184,7 +184,7 @@ protected:
       const MapValues map{output.scale(), output.zero_point()};
       return detection_ ? detect(result, data, map, transform) : recognize(result, data, map);
     }
-    const auto* data = sample_floats(output, index, scratch_[0]);
+    const auto* data = sample_floats(output, index, scratch_);
     return detection_ ? detect(result, data, MapValues{}, transform) : recognize(result, data, MapValues{});
   }
 
@@ -312,7 +312,7 @@ private:
   DetectionParam det_;
   core::Shape shape_;
   Vector<String> characters_;
-  Vector<core::Buffer> scratch_;
+  core::Buffer scratch_{core::MemoryType::Cpu, core::DataType::Float32};
   cv::Mat bitmap_;
   cv::Mat mask_;
   Vector<Vector<cv::Point>> contours_;

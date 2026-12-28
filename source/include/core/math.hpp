@@ -7,14 +7,30 @@
 #ifndef HRT_CORE_MATH_HPP
 #define HRT_CORE_MATH_HPP
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <span>
 
 namespace hrt::core {
 
 inline auto sigmoid(float x) -> float {
   return 1.0F / (1.0F + std::exp(-x));
+}
+
+// Numerically stable in-place softmax.
+inline auto softmax(std::span<float> values) -> void {
+  if (values.empty())
+    return;
+  const auto max = *std::max_element(values.begin(), values.end());
+  float sum = 0.0F;
+  for (auto& value : values) {
+    value = std::exp(value - max);
+    sum += value;
+  }
+  for (auto& value : values)
+    value /= sum;
 }
 
 // Inverse of sigmoid; the largest float for p >= 1.

@@ -361,25 +361,20 @@ auto CpuImagePreprocessor::fused(core::Image& dst, const ImageTransform& transfo
     planes[i] = area(region_planes_[i], CV_8UC1, roi.size());
   cv::split(pixels, planes.data());
 
-  const bool normalize = param.normalize_type != NormalizeType::None && !is_identity(param.mean, param.std);
   const auto swap = is_rgb(src.format()) != is_rgb(dst.format());
   const auto whole = cv_rect(dst.rect());
   const auto region = cv_rect(roi);
   for (int i = 0; i < 3; ++i) {
     const auto c = static_cast<std::size_t>(i);
     const auto input = static_cast<std::size_t>(swap ? 2 - i : i);
-    const auto alpha = normalize ? 1.0 / static_cast<double>(param.std[c]) : 1.0;
-    const auto beta = normalize ? -static_cast<double>(param.mean[c]) * alpha : 0.0;
+    const auto norm = channel_normalization(param, c);
     const auto output = plane(dst, dst_base, i);
-    planes[input].convertTo(output(region), CV_32F, alpha, beta);
+    planes[input].convertTo(output(region), CV_32F, norm.alpha, norm.beta);
     if (region == whole)
       continue;
-    // Padding is the default color, in input channel order, as a uint8 pixel; a normalized ROI leaves it as is.
-    const auto pad = static_cast<double>(cv::saturate_cast<std::uint8_t>(param.pad_value[c]));
-    const auto value = param.normalize_type == NormalizeType::Roi ? pad : pad * alpha + beta;
     for (const auto& border : borders(whole, region)) {
       if (!border.empty())
-        output(border).setTo(value);
+        output(border).setTo(norm.pad);
     }
   }
   return true;

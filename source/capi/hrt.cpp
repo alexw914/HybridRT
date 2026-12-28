@@ -157,7 +157,7 @@ auto fail_logged(HrtStatus status, std::string_view fallback) -> HrtStatus {
 
 // Whether ImageModel::create can load `algo.engine`: compiled in and whose
 // device, shared with the preprocessor, is usable. `algo` passed check_algo_config.
-auto check_engines(const hrt::hrtc::AlgoParam& algo) -> HrtStatus {
+auto check_engine(const hrt::hrtc::AlgoParam& algo) -> HrtStatus {
   const kitzoo::json::Reader reader{algo.config};
   const auto section = reader.raw().value("preprocess", kitzoo::json::Json::object());
   const auto preprocess = section.value("device", hrt::preprocess::ImagePreprocessorType::Auto);
@@ -315,7 +315,7 @@ auto hrt_ocr_model_create(const HrtPackage* package, const char* detection, cons
   if (!problems.empty())
     return fail(HRT_STATUS_INVALID_CONFIG, core::join(problems));
   for (const auto* algo : {det, rec}) {
-    if (const auto status = check_engines(*algo); status != HRT_STATUS_OK)
+    if (const auto status = check_engine(*algo); status != HRT_STATUS_OK)
       return status;
   }
   auto created = model::OcrModel::create(*det, *rec);
@@ -474,7 +474,7 @@ auto hrt_model_create(const HrtPackage* package, const char* algo, const HrtMode
   const auto task = model::task_type(*param);
   if (!task)
     return fail(HRT_STATUS_INVALID_CONFIG, "unknown postprocess type of algo " + param->name);
-  if (const auto status = check_engines(*param); status != HRT_STATUS_OK)
+  if (const auto status = check_engine(*param); status != HRT_STATUS_OK)
     return status;
 
   const model::ImageModelOptions image_options{
