@@ -6,8 +6,6 @@
 
 #include <kitzoo/core/macro.hpp>
 
-#include <algorithm>
-
 #include "include/postprocess/common.hpp"
 #include "include/postprocess/nms.hpp"
 #include "include/postprocess/postprocessor_creators.hpp"
@@ -20,17 +18,8 @@ namespace {
 class YoloV5Rotated final : public RotatedPostprocessor {
 public:
   auto init(const kitzoo::json::Json& config, const engine::Engine& engine) -> bool override {
-    if (!is_float_outputs(engine, "yolov5_rotated"))
-      return false;
     param_ = config.get<YoloV5Param>();
-    if (!check_yolov5_heads(param_, engine, 1))
-      return false;
-    const auto min_threshold =
-        *std::min_element(param_.confidence_threshold.begin(), param_.confidence_threshold.end());
-    min_objectness_logit_ = core::logit(min_threshold);
-    layout_ = engine.proto().output_layout;
-    tables_.resize(engine.output_protos().size());
-    return true;
+    return init_yolov5_decoder(param_, engine, 1, "yolov5_rotated", min_objectness_logit_, layout_, tables_);
   }
 
   KZ_NODISCARD auto check_config(const kitzoo::json::Json& config) const -> Vector<String> override {
@@ -73,10 +62,10 @@ private:
           if (score < threshold)
             continue;
           if (!decoded) {
-            rect.center = {(sigmoid_at(grid, tables, y, x, base) * 2.0F - 0.5F + static_cast<float>(x)) * stride.x,
-                           (sigmoid_at(grid, tables, y, x, base + 1) * 2.0F - 0.5F + static_cast<float>(y)) * stride.y};
-            rect.size = {std::pow(sigmoid_at(grid, tables, y, x, base + 2) * 2.0F, 2.0F) * anchors[anchor * 2],
-                         std::pow(sigmoid_at(grid, tables, y, x, base + 3) * 2.0F, 2.0F) * anchors[anchor * 2 + 1]};
+            const auto b =
+                decode_yolov5_box(grid, tables, y, x, base, stride, anchors[anchor * 2], anchors[anchor * 2 + 1]);
+            rect.center = {b[0], b[1]};
+            rect.size = {b[2], b[3]};
             rect.angle = -(sigmoid_at(grid, tables, y, x, base + 4) - 0.5F) * 180.0F;
             decoded = true;
           }

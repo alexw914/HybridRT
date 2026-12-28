@@ -65,28 +65,21 @@ protected:
     const auto count = static_cast<std::size_t>(outputs[detections_]->shape()[1]);
     const auto columns = outputs[detections_]->shape()[2];
     for (std::size_t i = 0; i < count; ++i) {
-      const auto label = det.at(i, 5);
-      // Also skips NaN class ids, scores and boxes.
-      if (!(label >= 0.0F && label < static_cast<float>(param_.class_num)))
+      const auto match = read_e2e_score(det, i, param_.class_num, param_.confidence_threshold);
+      if (!match)
         continue;
-      const auto cls = static_cast<std::size_t>(label);
-      const auto score = det.at(i, 4);
-      if (!(score >= param_.confidence_threshold[cls]))
+      const auto net_box = read_e2e_box(det, i);
+      if (!net_box)
         continue;
-      const core::Point2f tl{det.at(i, 0), det.at(i, 1)};
-      const core::Point2f br{det.at(i, 2), det.at(i, 3)};
-      if (!(br.x - tl.x > 0.0F && br.y - tl.y > 0.0F))
-        continue;
-      const auto net_box = core::Rect2f(tl, br);
-      const auto box = transform.clip_reverse(net_box);
+      const auto box = transform.clip_reverse(*net_box);
       if (box.empty())
         continue;
       coefficients_.clear();
       for (std::int64_t c = 6; c < columns; ++c)
         coefficients_.push_back(det.at(i, c));
-      auto& objects = result[static_cast<std::int64_t>(cls)];
-      objects.emplace_back().box = {box, score, static_cast<std::int64_t>(cls), -1};
-      masks_.add(coefficients_, net_box, box, static_cast<std::int64_t>(cls), objects.size() - 1);
+      auto& objects = result[static_cast<std::int64_t>(match->cls)];
+      objects.emplace_back().box = {box, match->score, static_cast<std::int64_t>(match->cls), -1};
+      masks_.add(coefficients_, *net_box, box, static_cast<std::int64_t>(match->cls), objects.size() - 1);
     }
     masks_.decode(prototypes, transform, mask_logit_, result);
     return true;

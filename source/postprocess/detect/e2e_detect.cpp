@@ -52,21 +52,15 @@ protected:
     const HeadGridView output(*outputs[0], index, std::nullopt);
     const auto count = static_cast<std::size_t>(outputs[0]->shape()[1]);
     for (std::size_t i = 0; i < count; ++i) {
-      const auto label = output.at(i, 5);
-      // Also skips NaN scores and class ids.
-      if (!(label >= 0.0F && label < static_cast<float>(param_.class_num)))
+      const auto match = read_e2e_score(output, i, param_.class_num, param_.confidence_threshold);
+      if (!match)
         continue;
-      const auto cls = static_cast<std::size_t>(label);
-      const auto score = output.at(i, 4);
-      if (!(score >= param_.confidence_threshold[cls]))
+      const auto net_box = read_e2e_box(output, i);
+      if (!net_box)
         continue;
-      const core::Point2f tl{output.at(i, 0), output.at(i, 1)};
-      const core::Point2f br{output.at(i, 2), output.at(i, 3)};
-      if (!(br.x - tl.x > 0.0F && br.y - tl.y > 0.0F))
-        continue;
-      const auto rect = transform.clip_reverse(core::Rect2f(tl, br));
+      const auto rect = transform.clip_reverse(*net_box);
       if (!rect.empty())
-        result[cls].push_back({rect, score, static_cast<std::int64_t>(cls)});
+        result[match->cls].push_back({rect, match->score, static_cast<std::int64_t>(match->cls)});
     }
     return true;
   }

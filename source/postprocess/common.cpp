@@ -518,4 +518,44 @@ auto output_floats(const core::Buffer& output, core::Buffer& scratch) -> const f
                      static_cast<std::size_t>(output.volume()), 0, scratch);
 }
 
+auto init_logit_thresholds(const Vector<float>& confidence, Vector<float>& logits) -> float {
+  logits.resize(confidence.size());
+  std::transform(confidence.begin(), confidence.end(), logits.begin(), core::logit);
+  return *std::min_element(logits.begin(), logits.end());
+}
+
+auto init_yolov5_decoder(YoloV5Param& param, const engine::Engine& engine, std::size_t extra_channels,
+                         std::string_view name, float& min_objectness_logit, engine::DataLayout& layout,
+                         Vector<QuantTables>& tables) -> bool {
+  if (!is_float_outputs(engine, name) || !check_yolov5_heads(param, engine, extra_channels))
+    return false;
+  const auto min_threshold = *std::min_element(param.confidence_threshold.begin(), param.confidence_threshold.end());
+  min_objectness_logit = core::logit(min_threshold);
+  layout = engine.proto().output_layout;
+  tables.resize(engine.output_protos().size());
+  return true;
+}
+
+auto collect_yolo_candidates(CellScanner& scan, const HeadGridView& rows, std::size_t classes,
+                             const Vector<float>& thresholds, Vector<Vector<core::Rect2f>>& rects,
+                             Vector<Vector<float>>& scores, Vector<Vector<std::uint32_t>>& anchors) -> void {
+  const auto at = [&](std::size_t row, std::uint32_t i) -> float { return rows.at(0, i, row); };
+  rects.resize(classes);
+  scores.resize(classes);
+  anchors.resize(classes);
+  for (std::size_t cls = 0; cls < classes; ++cls) {
+    rects[cls].clear();
+    scores[cls].clear();
+    anchors[cls].clear();
+    for (const auto i : scan.scan_channel(rows, 4 + cls, thresholds[cls])) {
+      const auto rect = core::center_box(at(0, i), at(1, i), at(2, i), at(3, i));
+      if (!core::valid_box(rect))
+        continue;
+      rects[cls].push_back(rect);
+      scores[cls].push_back(at(4 + cls, i));
+      anchors[cls].push_back(i);
+    }
+  }
+}
+
 } // namespace hrt::postprocess

@@ -58,13 +58,8 @@ protected:
     const HeadGridView output(*outputs[0], index, std::nullopt);
     const auto count = static_cast<std::size_t>(outputs[0]->shape()[1]);
     for (std::size_t i = 0; i < count; ++i) {
-      const auto label = output.at(i, 5);
-      // Also skips NaN class ids, scores, sizes and angles.
-      if (!(label >= 0.0F && label < static_cast<float>(param_.class_num)))
-        continue;
-      const auto cls = static_cast<std::size_t>(label);
-      const auto score = output.at(i, 4);
-      if (!(score >= param_.confidence_threshold[cls]))
+      const auto match = read_e2e_score(output, i, param_.class_num, param_.confidence_threshold);
+      if (!match)
         continue;
       const auto width = output.at(i, 2);
       const auto height = output.at(i, 3);
@@ -73,7 +68,7 @@ protected:
         continue;
       const core::RotatedRect rect{
           {output.at(i, 0), output.at(i, 1)}, {width, height}, angle * 180.0F / std::numbers::pi_v<float>};
-      result[cls].push_back({transform.reverse(rect), score, static_cast<std::int64_t>(cls)});
+      result[match->cls].push_back({transform.reverse(rect), match->score, static_cast<std::int64_t>(match->cls)});
     }
     return true;
   }

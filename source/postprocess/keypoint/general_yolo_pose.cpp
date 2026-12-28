@@ -70,25 +70,7 @@ private:
       -> void {
     const auto at = [&](std::size_t row, std::uint32_t i) -> float { return rows.at(0, i, row); };
     const auto classes = param_.class_num;
-
-    // Candidates per class in network coordinates, one class row at a time
-    // in memory order; anchors stay in order within a class.
-    rects_.resize(classes);
-    scores_.resize(classes);
-    anchors_.resize(classes);
-    for (std::size_t cls = 0; cls < classes; ++cls) {
-      rects_[cls].clear();
-      scores_[cls].clear();
-      anchors_[cls].clear();
-      for (const auto i : scan_.scan_channel(rows, 4 + cls, param_.confidence_threshold[cls])) {
-        const auto rect = core::center_box(at(0, i), at(1, i), at(2, i), at(3, i));
-        if (!core::valid_box(rect))
-          continue;
-        rects_[cls].push_back(rect);
-        scores_[cls].push_back(at(4 + cls, i));
-        anchors_[cls].push_back(i);
-      }
-    }
+    collect_yolo_candidates(scan_, rows, classes, param_.confidence_threshold, rects_, scores_, anchors_);
 
     const auto first_row = 4 + classes;
     for (std::size_t cls = 0; cls < classes; ++cls) {

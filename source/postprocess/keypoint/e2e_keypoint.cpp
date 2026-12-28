@@ -61,23 +61,17 @@ protected:
     const auto count = static_cast<std::size_t>(outputs[0]->shape()[1]);
     const auto columns = outputs[0]->shape()[2];
     for (std::size_t i = 0; i < count; ++i) {
-      const auto label = output.at(i, 5);
-      // Also skips NaN class ids, scores and boxes.
-      if (!(label >= 0.0F && label < static_cast<float>(param_.class_num)))
+      const auto match = read_e2e_score(output, i, param_.class_num, param_.confidence_threshold);
+      if (!match)
         continue;
-      const auto cls = static_cast<std::size_t>(label);
-      const auto score = output.at(i, 4);
-      if (!(score >= param_.confidence_threshold[cls]))
+      const auto net_box = read_e2e_box(output, i);
+      if (!net_box)
         continue;
-      const core::Point2f tl{output.at(i, 0), output.at(i, 1)};
-      const core::Point2f br{output.at(i, 2), output.at(i, 3)};
-      if (!(br.x - tl.x > 0.0F && br.y - tl.y > 0.0F))
-        continue;
-      const auto box = transform.clip_reverse(core::Rect2f(tl, br));
+      const auto box = transform.clip_reverse(*net_box);
       if (box.empty())
         continue;
-      auto& object = result[static_cast<std::int64_t>(cls)].emplace_back();
-      object.box = {box, score, static_cast<std::int64_t>(cls), -1};
+      auto& object = result[static_cast<std::int64_t>(match->cls)].emplace_back();
+      object.box = {box, match->score, static_cast<std::int64_t>(match->cls), -1};
       object.keypoints.reserve(param_.keypoint_num);
       for (std::int64_t c = 6; c < columns; c += static_cast<std::int64_t>(kKeypointValues)) {
         const auto visibility = output.at(i, c + 2);

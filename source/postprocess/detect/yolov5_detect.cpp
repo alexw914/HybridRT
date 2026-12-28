@@ -6,8 +6,6 @@
 
 #include <kitzoo/core/macro.hpp>
 
-#include <algorithm>
-
 #include "include/postprocess/common.hpp"
 #include "include/postprocess/nms.hpp"
 #include "include/postprocess/postprocessor_creators.hpp"
@@ -19,17 +17,8 @@ namespace {
 class YoloV5Detect final : public DetectPostprocessor {
 public:
   auto init(const kitzoo::json::Json& config, const engine::Engine& engine) -> bool override {
-    if (!is_float_outputs(engine, "yolov5_detect"))
-      return false;
     param_ = config.get<YoloV5Param>();
-    if (!check_yolov5_heads(param_, engine, 0))
-      return false;
-    const auto min_threshold =
-        *std::min_element(param_.confidence_threshold.begin(), param_.confidence_threshold.end());
-    min_objectness_logit_ = core::logit(min_threshold);
-    layout_ = engine.proto().output_layout;
-    tables_.resize(engine.output_protos().size());
-    return true;
+    return init_yolov5_decoder(param_, engine, 0, "yolov5_detect", min_objectness_logit_, layout_, tables_);
   }
 
   KZ_NODISCARD auto check_config(const kitzoo::json::Json& config) const -> Vector<String> override {
@@ -73,11 +62,9 @@ private:
           if (score < threshold)
             continue;
           if (!decoded) {
-            const auto cx = (sigmoid_at(grid, tables, y, x, base) * 2.0F - 0.5F + static_cast<float>(x)) * stride.x;
-            const auto cy = (sigmoid_at(grid, tables, y, x, base + 1) * 2.0F - 0.5F + static_cast<float>(y)) * stride.y;
-            const auto w = std::pow(sigmoid_at(grid, tables, y, x, base + 2) * 2.0F, 2.0F) * anchors[anchor * 2];
-            const auto h = std::pow(sigmoid_at(grid, tables, y, x, base + 3) * 2.0F, 2.0F) * anchors[anchor * 2 + 1];
-            box = {cx - w / 2.0F, cy - h / 2.0F, w, h};
+            const auto b =
+                decode_yolov5_box(grid, tables, y, x, base, stride, anchors[anchor * 2], anchors[anchor * 2 + 1]);
+            box = core::center_box(b[0], b[1], b[2], b[3]);
             decoded = true;
           }
           result[cls].push_back({box, score, static_cast<std::int64_t>(cls)});

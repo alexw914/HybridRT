@@ -53,6 +53,7 @@ public:
       return false;
     }
     mask_logit_ = core::logit(param_.mask_threshold);
+    coefficients_.resize(static_cast<std::size_t>(proto[1]));
     return true;
   }
 
@@ -76,36 +77,19 @@ private:
                    const HeadGridView& prototypes, std::size_t masks) -> void {
     const auto at = [&](std::size_t row, std::uint32_t i) -> float { return det.at(0, i, row); };
     const auto classes = param_.class_num;
-    rects_.resize(classes);
-    scores_.resize(classes);
-    anchors_.resize(classes);
-    // Class rows are read in order; walking anchors first strides every row
-    // per anchor. Boxes are only built for scores above the threshold.
-    for (std::size_t cls = 0; cls < classes; ++cls) {
-      rects_[cls].clear();
-      scores_[cls].clear();
-      anchors_[cls].clear();
-      for (const auto i : scan_.scan_channel(det, 4 + cls, param_.confidence_threshold[cls])) {
-        const auto rect = core::center_box(at(0, i), at(1, i), at(2, i), at(3, i));
-        if (!core::valid_box(rect))
-          continue;
-        rects_[cls].push_back(rect);
-        scores_[cls].push_back(at(4 + cls, i));
-        anchors_[cls].push_back(i);
-      }
-    }
+    collect_yolo_candidates(scan_, det, classes, param_.confidence_threshold, rects_, scores_, anchors_);
 
-    Vector<float> coefficients(masks);
+    coefficients_.resize(masks);
     for (std::size_t cls = 0; cls < classes; ++cls) {
       for (auto k : nms_indices(rects_[cls], scores_[cls], param_.iou_threshold[cls])) {
         const auto box = transform.clip_reverse(rects_[cls][k]);
         if (box.empty())
           continue;
-        for (std::size_t j = 0; j < coefficients.size(); ++j)
-          coefficients[j] = at(4 + classes + j, anchors_[cls][k]);
+        for (std::size_t j = 0; j < coefficients_.size(); ++j)
+          coefficients_[j] = at(4 + classes + j, anchors_[cls][k]);
         auto& objects = result[static_cast<std::int64_t>(cls)];
         objects.emplace_back().box = {box, scores_[cls][k], static_cast<std::int64_t>(cls), -1};
-        masks_.add(coefficients, rects_[cls][k], box, static_cast<std::int64_t>(cls), objects.size() - 1);
+        masks_.add(coefficients_, rects_[cls][k], box, static_cast<std::int64_t>(cls), objects.size() - 1);
       }
     }
     masks_.decode(prototypes, transform, mask_logit_, result);
@@ -116,6 +100,7 @@ private:
   Vector<Vector<core::Rect2f>> rects_;
   Vector<Vector<float>> scores_;
   Vector<Vector<std::uint32_t>> anchors_;
+  Vector<float> coefficients_;
   std::size_t detections_ = 0;
   std::size_t prototypes_ = 1;
   float mask_logit_ = 0.0F;

@@ -252,6 +252,75 @@ auto output_floats(const core::Buffer& output, core::Buffer& scratch) -> const f
 // ones; output_floats() grows it on first use.
 auto create_scratch(const engine::Engine& engine) -> Vector<core::Buffer>;
 
+// Converts per-class confidence thresholds to logits and returns their minimum.
+auto init_logit_thresholds(const Vector<float>& confidence, Vector<float>& logits) -> float;
+
+// Decodes left, top, right, bottom cell distances (DFL bins when `use_dfl`,
+// direct channels otherwise).
+inline auto decode_ltrb(const HeadGridView& grid, const QuantTables& tables, std::int64_t y, std::int64_t x,
+                        std::size_t bins, bool use_dfl) -> Array<float, 4> {
+  if (use_dfl) {
+    return {dfl(grid, tables, y, x, 0, bins), dfl(grid, tables, y, x, bins, bins),
+            dfl(grid, tables, y, x, bins * 2, bins), dfl(grid, tables, y, x, bins * 3, bins)};
+  }
+  return {grid.at(y, x, 0), grid.at(y, x, 1), grid.at(y, x, 2), grid.at(y, x, 3)};
+}
+
+// Network-space axis-aligned box from cell (x, y) and ltrb cell distances.
+inline auto ltrb_box(std::int64_t x, std::int64_t y, const Array<float, 4>& d, core::Point2f stride) -> core::Rect2f {
+  const auto cx = static_cast<float>(x) + 0.5F;
+  const auto cy = static_cast<float>(y) + 0.5F;
+  return {{(cx - d[0]) * stride.x, (cy - d[1]) * stride.y}, {(cx + d[2]) * stride.x, (cy + d[3]) * stride.y}};
+}
+
+struct E2EScore {
+  std::size_t cls = 0;
+  float score = 0.0F;
+};
+
+// Reads class id (col 5) and score (col 4) of an end-to-end row; empty when out of range, NaN or below threshold.
+inline auto read_e2e_score(const HeadGridView& output, std::size_t row, unsigned int class_num,
+                           const Vector<float>& thresholds) -> std::optional<E2EScore> {
+  const auto label = output.at(row, 5);
+  if (!(label >= 0.0F && label < static_cast<float>(class_num)))
+    return std::nullopt;
+  const auto cls = static_cast<std::size_t>(label);
+  const auto score = output.at(row, 4);
+  if (!(score >= thresholds[cls]))
+    return std::nullopt;
+  return E2EScore{cls, score};
+}
+
+// Reads x1, y1, x2, y2 (cols 0..3) of an end-to-end row; empty when degenerate or NaN.
+inline auto read_e2e_box(const HeadGridView& output, std::size_t row) -> std::optional<core::Rect2f> {
+  const core::Point2f tl{output.at(row, 0), output.at(row, 1)};
+  const core::Point2f br{output.at(row, 2), output.at(row, 3)};
+  if (!(br.x - tl.x > 0.0F && br.y - tl.y > 0.0F))
+    return std::nullopt;
+  return core::Rect2f(tl, br);
+}
+
+// Validates YOLOv5 heads and initializes shared decoding state.
+auto init_yolov5_decoder(YoloV5Param& param, const engine::Engine& engine, std::size_t extra_channels,
+                         std::string_view name, float& min_objectness_logit, engine::DataLayout& layout,
+                         Vector<QuantTables>& tables) -> bool;
+
+// Decodes {cx, cy, w, h} in network pixels for one YOLOv5 anchor cell.
+inline auto decode_yolov5_box(const HeadGridView& grid, const QuantTables& tables, std::int64_t y, std::int64_t x,
+                              std::size_t base, core::Point2f stride, float anchor_w, float anchor_h)
+    -> Array<float, 4> {
+  const auto cx = (sigmoid_at(grid, tables, y, x, base) * 2.0F - 0.5F + static_cast<float>(x)) * stride.x;
+  const auto cy = (sigmoid_at(grid, tables, y, x, base + 1) * 2.0F - 0.5F + static_cast<float>(y)) * stride.y;
+  const auto w = std::pow(sigmoid_at(grid, tables, y, x, base + 2) * 2.0F, 2.0F) * anchor_w;
+  const auto h = std::pow(sigmoid_at(grid, tables, y, x, base + 3) * 2.0F, 2.0F) * anchor_h;
+  return {cx, cy, w, h};
+}
+
+// Scans single-output [B, 4 + classes + extra, N] rows per class into per-class candidate buffers.
+auto collect_yolo_candidates(CellScanner& scan, const HeadGridView& rows, std::size_t classes,
+                             const Vector<float>& thresholds, Vector<Vector<core::Rect2f>>& rects,
+                             Vector<Vector<float>>& scores, Vector<Vector<std::uint32_t>>& anchors) -> void;
+
 } // namespace hrt::postprocess
 
 #endif // HRT_POSTPROCESS_COMMON_HPP
