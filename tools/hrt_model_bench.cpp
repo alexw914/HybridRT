@@ -5,15 +5,11 @@
 //              or a JSON manifest on generated inputs.
 // -----------------------------------------------------------------------------
 
-#include <hrt/engine/engine.hpp>
-#include <hrt/hrtc/hrtc.hpp>
-
 #include <kitzoo/core/cli.hpp>
 #include <kitzoo/log/logger.hpp>
 #include <kitzoo/time/time.hpp>
 
 #include <algorithm>
-#include <chrono>
 #include <cstring>
 #include <numeric>
 #include <random>
@@ -22,6 +18,8 @@
 #include "common.hpp"
 
 namespace {
+
+using hrt::tools::elapsed_ms;
 
 struct BenchOptions {
   int warmup = 10;
@@ -48,10 +46,6 @@ struct PerfStats {
   double p99 = 0.0;
   double total = 0.0;
 };
-
-auto elapsed_ms(const kitzoo::time::Stopwatch& watch) -> double {
-  return watch.elapsed_as<std::chrono::duration<double, std::milli>>().count();
-}
 
 auto summarize(hrt::Vector<double>& values) -> PerfStats {
   std::sort(values.begin(), values.end());
@@ -105,10 +99,57 @@ auto log_stats(std::string_view label, const PerfStats& stats) -> void {
               label, stats.min, stats.max, stats.mean, stats.median, stats.p90, stats.p95, stats.p99);
 }
 
+auto prepare_io(const hrt::engine::Engine& engine, const hrt::Vector<hrt::core::BufferProto>& protos,
+                hrt::core::Buffers& buffers, hrt::core::Buffers& host_buffers, std::mt19937* random, bool& has_device,
+                std::string_view name) -> bool {
+  const auto kind = random != nullptr ? std::string_view{"input"} : std::string_view{"output"};
+  for (const auto& proto : protos) {
+    auto buffer = std::make_shared<hrt::core::Buffer>(proto);
+    if (!buffer->valid()) {
+      KZ_LOG_ERROR("{}: cannot allocate engine {}", name, kind);
+      return false;
+    }
+    if (buffer->memory()->have_cpu()) {
+      if (random != nullptr && !fill_input(*buffer, *random)) {
+        KZ_LOG_ERROR("{}: cannot fill host input", name);
+        return false;
+      }
+      host_buffers.push_back(nullptr);
+    } else {
+      has_device = true;
+      auto host = create_host_buffer(engine, proto);
+      if (host == nullptr ||
+          (random != nullptr && (!fill_input(*host, *random) ||
+                                 !hrt::core::Buffer::copy(*buffer, *host, hrt::core::CopyPolicy::DirectCopy)))) {
+        KZ_LOG_ERROR("{}: cannot prepare device {}", name, kind);
+        return false;
+      }
+      host_buffers.push_back(std::move(host));
+    }
+    buffers.push_back(std::move(buffer));
+  }
+  return true;
+}
+
+auto transfer_buffers(const hrt::core::Buffers& dsts, const hrt::core::Buffers& srcs, hrt::core::Stream* stream,
+                      double& elapsed) -> bool {
+  const kitzoo::time::Stopwatch watch;
+  for (std::size_t i = 0; i < dsts.size(); ++i) {
+    if (dsts[i] != nullptr && srcs[i] != nullptr &&
+        !hrt::core::Buffer::copy(*dsts[i], *srcs[i], hrt::core::CopyPolicy::DirectCopy, stream))
+      return false;
+  }
+  if (stream != nullptr)
+    stream->synchronize();
+  elapsed = elapsed_ms(watch);
+  return true;
+}
+
 // Times `options.iterations` (and at least `options.duration` s) runs after
 // `options.warmup` untimed ones, reporting H2D, enqueue, compute, D2H and
 // end-to-end latency statistics.
-auto bench(const hrt::hrtc::AlgoParam& algo, const hrt::hrtc::EngineParam& param, const BenchOptions& options) -> bool {
+auto bench(const hrt::hrtc::AlgoParam& algo, const BenchOptions& options) -> bool {
+  const auto& param = algo.engine;
   const auto name = algo.name + "/" + param.engine_type;
   const auto type = hrt::engine::engine_type_from(param.engine_type);
   const auto context = hrt::core::Context::create(hrt::engine::device_type_of(type));
@@ -125,49 +166,9 @@ auto bench(const hrt::hrtc::AlgoParam& algo, const hrt::hrtc::EngineParam& param
   std::mt19937 random(0);
   hrt::core::Buffers inputs, outputs, host_inputs, host_outputs;
   bool has_device_input = false, has_device_output = false;
-  for (const auto& proto : engine->input_protos()) {
-    auto buffer = std::make_shared<hrt::core::Buffer>(proto);
-    if (!buffer->valid()) {
-      KZ_LOG_ERROR("{}: cannot allocate engine input", name);
-      return false;
-    }
-    if (buffer->memory()->have_cpu()) {
-      if (!fill_input(*buffer, random)) {
-        KZ_LOG_ERROR("{}: cannot fill host input", name);
-        return false;
-      }
-      host_inputs.push_back(nullptr);
-    } else {
-      has_device_input = true;
-      auto host = create_host_buffer(*engine, proto);
-      if (host == nullptr || !fill_input(*host, random) ||
-          !hrt::core::Buffer::copy(*buffer, *host, hrt::core::CopyPolicy::DirectCopy)) {
-        KZ_LOG_ERROR("{}: cannot prepare device input", name);
-        return false;
-      }
-      host_inputs.push_back(std::move(host));
-    }
-    inputs.push_back(std::move(buffer));
-  }
-  for (const auto& proto : engine->output_protos()) {
-    auto buffer = std::make_shared<hrt::core::Buffer>(proto);
-    if (!buffer->valid()) {
-      KZ_LOG_ERROR("{}: cannot allocate engine output", name);
-      return false;
-    }
-    if (buffer->memory()->have_cpu()) {
-      host_outputs.push_back(nullptr);
-    } else {
-      has_device_output = true;
-      auto host = create_host_buffer(*engine, proto);
-      if (host == nullptr) {
-        KZ_LOG_ERROR("{}: cannot allocate host output", name);
-        return false;
-      }
-      host_outputs.push_back(std::move(host));
-    }
-    outputs.push_back(std::move(buffer));
-  }
+  if (!prepare_io(*engine, engine->input_protos(), inputs, host_inputs, &random, has_device_input, name) ||
+      !prepare_io(*engine, engine->output_protos(), outputs, host_outputs, nullptr, has_device_output, name))
+    return false;
   if (!engine->set_inputs(inputs) || !engine->set_outputs(outputs)) {
     KZ_LOG_ERROR("{}: cannot bind the engine IO", name);
     return false;
@@ -177,17 +178,8 @@ auto bench(const hrt::hrtc::AlgoParam& algo, const hrt::hrtc::EngineParam& param
   const bool transfer_d2h = !options.no_data_transfers && has_device_output;
   const auto run_iteration = [&](Sample& sample) -> bool {
     const kitzoo::time::Stopwatch total_watch;
-    if (transfer_h2d) {
-      const kitzoo::time::Stopwatch h2d_watch;
-      for (std::size_t i = 0; i < inputs.size(); ++i) {
-        if (host_inputs[i] != nullptr &&
-            !hrt::core::Buffer::copy(*inputs[i], *host_inputs[i], hrt::core::CopyPolicy::DirectCopy, stream.get()))
-          return false;
-      }
-      if (stream != nullptr)
-        stream->synchronize();
-      sample.h2d = elapsed_ms(h2d_watch);
-    }
+    if (transfer_h2d && !transfer_buffers(inputs, host_inputs, stream.get(), sample.h2d))
+      return false;
     {
       const kitzoo::time::Stopwatch compute_watch;
       if (!engine->inference(stream.get()))
@@ -197,17 +189,8 @@ auto bench(const hrt::hrtc::AlgoParam& algo, const hrt::hrtc::EngineParam& param
         stream->synchronize();
       sample.compute = elapsed_ms(compute_watch);
     }
-    if (transfer_d2h) {
-      const kitzoo::time::Stopwatch d2h_watch;
-      for (std::size_t i = 0; i < outputs.size(); ++i) {
-        if (host_outputs[i] != nullptr &&
-            !hrt::core::Buffer::copy(*host_outputs[i], *outputs[i], hrt::core::CopyPolicy::DirectCopy, stream.get()))
-          return false;
-      }
-      if (stream != nullptr)
-        stream->synchronize();
-      sample.d2h = elapsed_ms(d2h_watch);
-    }
+    if (transfer_d2h && !transfer_buffers(host_outputs, outputs, stream.get(), sample.d2h))
+      return false;
     sample.latency = elapsed_ms(total_watch);
     return true;
   };
@@ -308,15 +291,13 @@ auto main(int argc, char** argv) -> int {
   if (!package)
     return 1;
   const auto name = args["name"].as<hrt::String>();
-  const auto* algo = package->find(name);
-  if (algo == nullptr) {
-    KZ_LOG_ERROR("no algo {} in {}", name, model.string());
+  const auto* algo = hrt::tools::find_algo(*package, model, name);
+  if (algo == nullptr)
     return 1;
-  }
   const auto engine_type = args.count("engine") != 0U ? args["engine"].as<hrt::String>() : hrt::String{};
   if (!hrt::tools::matches_engine(*algo, engine_type)) {
     KZ_LOG_ERROR("algo {} has no engine matching the engine filter", name);
     return 1;
   }
-  return bench(*algo, algo->engine, bench_options) ? 0 : 1;
+  return bench(*algo, bench_options) ? 0 : 1;
 }

@@ -13,8 +13,10 @@
 #include <kitzoo/json/reader.hpp>
 #include <kitzoo/log/logger.hpp>
 #include <kitzoo/os/filesys.hpp>
+#include <kitzoo/time/time.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <optional>
@@ -23,6 +25,10 @@
 namespace hrt::tools {
 
 using OrderedJson = nlohmann::ordered_json;
+
+inline auto elapsed_ms(const kitzoo::time::Stopwatch& watch) -> double {
+  return watch.elapsed_as<std::chrono::duration<double, std::milli>>().count();
+}
 
 // 4 decimals keep JSON outputs diffable; floats would otherwise print as 0.9100000262.
 inline auto round4(float value) -> double {
@@ -35,6 +41,28 @@ inline auto load_package(const std::filesystem::path& path) -> std::optional<hrt
 
 inline auto matches_engine(const hrtc::AlgoParam& algo, std::string_view expected) -> bool {
   return expected.empty() || engine::engine_type_from(algo.engine.engine_type) == engine::engine_type_from(expected);
+}
+
+inline auto find_algo(const hrtc::Package& package, const std::filesystem::path& model, std::string_view name,
+                      std::string_view expected_engine = {}) -> const hrtc::AlgoParam* {
+  const auto* algo = package.find(name);
+  if (algo == nullptr) {
+    KZ_LOG_ERROR("no algo {} in {}", name, model.string());
+    return nullptr;
+  }
+  if (!matches_engine(*algo, expected_engine)) {
+    KZ_LOG_ERROR("algo {} has no {} engine", algo->name, expected_engine);
+    return nullptr;
+  }
+  return algo;
+}
+
+inline auto make_image_entry(const std::filesystem::path& path) -> OrderedJson {
+  return {{"file", path.filename().string()},
+          {"width", 0},
+          {"height", 0},
+          {"error", nullptr},
+          {"results", OrderedJson::array()}};
 }
 
 template <typename Predicate>

@@ -10,11 +10,8 @@
 
 #include <kitzoo/core/cli.hpp>
 #include <kitzoo/log/logger.hpp>
-#include <kitzoo/os/filesys.hpp>
 #include <kitzoo/time/time.hpp>
 
-#include <algorithm>
-#include <chrono>
 #include <opencv2/imgcodecs.hpp>
 
 #include "common.hpp"
@@ -40,8 +37,7 @@ auto to_json(const hrt::postprocess::OcrResult& result) -> Json {
 
 // One image entry; failures are recorded in "error".
 auto run(hrt::model::OcrModel& model, const std::filesystem::path& path) -> Json {
-  Json entry = {
-      {"file", path.filename().string()}, {"width", 0}, {"height", 0}, {"error", nullptr}, {"results", Json::array()}};
+  auto entry = hrt::tools::make_image_entry(path);
   cv::Mat bgr = cv::imread(path.string(), cv::IMREAD_COLOR);
   const auto image =
       bgr.empty() ? std::nullopt
@@ -71,7 +67,7 @@ auto main(int argc, char** argv) -> int {
   add("d,detection", "Detection algo", kitzoo::core::value<hrt::String>()->default_value("ppocrv6_tiny_det"));
   add("r,recognition", "Recognition algo", kitzoo::core::value<hrt::String>()->default_value("ppocrv6_tiny_rec"));
   add("i,input", "Input image directory", kitzoo::core::value<hrt::String>());
-  add("e,engine", "Engine type, e.g. ort (default: the first usable one)", kitzoo::core::value<hrt::String>());
+  add("e,engine", "Expected engine type, e.g. ort", kitzoo::core::value<hrt::String>());
   add("o,output", "Output JSON file (default: <input>_ocr.json beside the input directory)",
       kitzoo::core::value<hrt::String>());
   add("h,help", "Print help");
@@ -86,26 +82,14 @@ auto main(int argc, char** argv) -> int {
   const auto package = hrt::tools::load_package(model);
   if (!package)
     return 1;
-  hrt::Vector<hrt::hrtc::AlgoParam> algos;
-  for (const auto& name : {args["detection"].as<hrt::String>(), args["recognition"].as<hrt::String>()}) {
-    const auto* found = package->find(name);
-    if (found == nullptr) {
-      KZ_LOG_ERROR("no algo {} in {}", name, model.string());
-      return 1;
-    }
-    algos.push_back(*found);
-  }
-  if (args.count("engine") != 0U) {
-    const auto expected = args["engine"].as<hrt::String>();
-    for (const auto& algo : algos) {
-      if (!hrt::tools::matches_engine(algo, expected)) {
-        KZ_LOG_ERROR("algo {} has no {} engine", algo.name, expected);
-        return 1;
-      }
-    }
-  }
-  const Json engine = algos.front().engine.engine_type;
-  const auto problems = hrt::model::check_ocr_config(algos[0], algos[1]);
+  const auto expected = args.count("engine") != 0U ? args["engine"].as<hrt::String>() : hrt::String{};
+  const auto* det = hrt::tools::find_algo(*package, model, args["detection"].as<hrt::String>(), expected);
+  const auto* rec = det != nullptr
+                        ? hrt::tools::find_algo(*package, model, args["recognition"].as<hrt::String>(), expected)
+                        : nullptr;
+  if (rec == nullptr)
+    return 1;
+  const auto problems = hrt::model::check_ocr_config(*det, *rec);
   for (const auto& problem : problems)
     KZ_LOG_ERROR("{}", problem);
   if (!problems.empty())
@@ -117,13 +101,13 @@ auto main(int argc, char** argv) -> int {
   const auto& paths = *listed;
 
   // OcrModel is not thread-safe; images run one after another.
-  const auto ocr = hrt::model::OcrModel::create(algos[0], algos[1]);
+  const auto ocr = hrt::model::OcrModel::create(*det, *rec);
   if (ocr == nullptr)
     return 1;
-  Json output = {{"detection", algos[0].name},
-                 {"recognition", algos[1].name},
+  Json output = {{"detection", det->name},
+                 {"recognition", rec->name},
                  {"task", "ocr"},
-                 {"engine", engine},
+                 {"engine", det->engine.engine_type},
                  {"images", Json::array()}};
   auto& images = output["images"];
   KZ_LOG_INFO("total images: {}", paths.size());
@@ -137,7 +121,7 @@ auto main(int argc, char** argv) -> int {
       KZ_LOG_ERROR("{}: {}", path.string(), entry["error"].get<hrt::String>());
     images.push_back(std::move(entry));
   }
-  const auto elapsed = watch.elapsed_as<std::chrono::duration<double, std::milli>>().count();
+  const auto elapsed = hrt::tools::elapsed_ms(watch);
   KZ_LOG_INFO("total {:.1f} ms, {:.2f} ms per image, {}/{} images inferred", elapsed,
               paths.empty() ? 0.0 : elapsed / static_cast<double>(paths.size()), ran, paths.size());
 

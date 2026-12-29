@@ -17,7 +17,6 @@
 #include <kitzoo/time/time.hpp>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -169,16 +168,12 @@ auto to_json(const hrt::postprocess::SegmentResultMap& result, const hrt::core::
 // receives each image with its results drawn; embeddings have nothing to draw.
 template <typename Result>
 auto validate(const hrt::hrtc::AlgoParam& algo, const hrt::model::ImageModelOptions& options,
-              const std::filesystem::path& dir, const std::filesystem::path& draw_dir, Json& images) -> bool {
+              const hrt::Vector<std::filesystem::path>& paths, const std::filesystem::path& draw_dir, Json& images)
+    -> bool {
   const auto model = hrt::model::ImageModel<Result>::create(algo, options);
   if (model == nullptr)
     return false;
   const auto batch = model->batch();
-  const auto listed =
-      hrt::tools::list_sorted_files(dir, [](const auto& p) -> bool { return cv::haveImageReader(p.string()); });
-  if (!listed)
-    return false;
-  const auto& paths = *listed;
 
   KZ_LOG_INFO("total images: {}, batch: {}", paths.size(), batch);
   std::atomic<std::size_t> done = 0;
@@ -196,11 +191,7 @@ auto validate(const hrt::hrtc::AlgoParam& algo, const hrt::model::ImageModelOpti
     valid_indices.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
       const auto& path = paths[first + i];
-      entries.push_back({{"file", path.filename().string()},
-                         {"width", 0},
-                         {"height", 0},
-                         {"error", nullptr},
-                         {"results", Json::array()}});
+      entries.push_back(hrt::tools::make_image_entry(path));
       mats[i] = cv::imread(path.string(), cv::IMREAD_COLOR);
       auto image =
           mats[i].empty()
@@ -270,7 +261,7 @@ auto validate(const hrt::hrtc::AlgoParam& algo, const hrt::model::ImageModelOpti
       ++index;
     }
   }
-  const auto elapsed = watch.elapsed_as<std::chrono::duration<double, std::milli>>().count();
+  const auto elapsed = hrt::tools::elapsed_ms(watch);
   KZ_LOG_INFO("total {:.1f} ms, {:.2f} ms per image, {}/{} images inferred", elapsed,
               paths.empty() ? 0.0 : elapsed / static_cast<double>(paths.size()), ran.load(), paths.size());
   return ok;
@@ -284,7 +275,7 @@ auto main(int argc, char** argv) -> int {
   add("m,model", ".hrtc package or .json manifest", kitzoo::core::value<hrt::String>());
   add("n,name", "Algo name", kitzoo::core::value<hrt::String>());
   add("i,input", "Input image directory", kitzoo::core::value<hrt::String>());
-  add("e,engine", "Engine type, e.g. ort (default: the first usable one)", kitzoo::core::value<hrt::String>());
+  add("e,engine", "Expected engine type, e.g. ort", kitzoo::core::value<hrt::String>());
   add("preprocess-num", "Concurrent preprocessors, 1 to 64", kitzoo::core::value<std::size_t>()->default_value("3"));
   add("engine-num", "Concurrent engines, 1 to 64", kitzoo::core::value<std::size_t>()->default_value("2"));
   add("postprocess-num", "Concurrent postprocessors, 1 to 64", kitzoo::core::value<std::size_t>()->default_value("3"));
@@ -313,29 +304,19 @@ auto main(int argc, char** argv) -> int {
   const auto package = hrt::tools::load_package(model);
   if (!package)
     return 1;
-  const auto* found = package->find(name);
-  if (found == nullptr) {
-    KZ_LOG_ERROR("no algo {} in {}", name, model.string());
+  const auto expected = args.count("engine") != 0U ? args["engine"].as<hrt::String>() : hrt::String{};
+  const auto* algo = hrt::tools::find_algo(*package, model, name, expected);
+  if (algo == nullptr)
     return 1;
-  }
-  auto algo = *found;
-  if (args.count("engine") != 0U) {
-    const auto expected = args["engine"].as<hrt::String>();
-    if (!hrt::tools::matches_engine(algo, expected)) {
-      KZ_LOG_ERROR("algo {} has no {} engine", name, expected);
-      return 1;
-    }
-  }
-  const Json engine = algo.engine.engine_type;
-  const auto task = hrt::model::task_type(algo);
+  const auto task = hrt::model::task_type(*algo);
   if (!task) {
     KZ_LOG_ERROR("algo {} has no known postprocess type", name);
     return 1;
   }
-  if (!kitzoo::os::is_dir(input)) {
-    KZ_LOG_ERROR("{} is not a directory", input.string());
+  const auto paths =
+      hrt::tools::list_sorted_files(input, [](const auto& p) -> bool { return cv::haveImageReader(p.string()); });
+  if (!paths)
     return 1;
-  }
 
   std::filesystem::path draw_dir;
   if (args.count("result-path") != 0U) {
@@ -349,34 +330,34 @@ auto main(int argc, char** argv) -> int {
   }
 
   // task_type succeeded, so the config parses and has a postprocess type.
-  const kitzoo::json::Reader config{algo.config};
+  const kitzoo::json::Reader config{algo->config};
   const auto& postprocess = config.raw()["postprocess"];
-  constexpr std::array<const char*, 6> kTasks = {"detect", "rotated", "classify", "keypoint", "segment", "embedding"};
+  constexpr hrt::Array<const char*, 6> kTasks = {"detect", "rotated", "classify", "keypoint", "segment", "embedding"};
   Json output = {{"model", name},
                  {"task", kTasks.at(static_cast<std::size_t>(*task))},
                  {"type", postprocess["type"].get<hrt::String>()},
-                 {"engine", engine},
+                 {"engine", algo->engine.engine_type},
                  {"images", Json::array()}};
   auto& images = output["images"];
   bool ok = false;
   switch (*task) {
   case hrt::model::Task::Detect:
-    ok = validate<hrt::postprocess::DetectResultMap>(algo, model_options, input, draw_dir, images);
+    ok = validate<hrt::postprocess::DetectResultMap>(*algo, model_options, *paths, draw_dir, images);
     break;
   case hrt::model::Task::Rotated:
-    ok = validate<hrt::postprocess::RotatedResultMap>(algo, model_options, input, draw_dir, images);
+    ok = validate<hrt::postprocess::RotatedResultMap>(*algo, model_options, *paths, draw_dir, images);
     break;
   case hrt::model::Task::Classify:
-    ok = validate<hrt::postprocess::ClassifyResult>(algo, model_options, input, draw_dir, images);
+    ok = validate<hrt::postprocess::ClassifyResult>(*algo, model_options, *paths, draw_dir, images);
     break;
   case hrt::model::Task::Keypoint:
-    ok = validate<hrt::postprocess::KeypointResultMap>(algo, model_options, input, draw_dir, images);
+    ok = validate<hrt::postprocess::KeypointResultMap>(*algo, model_options, *paths, draw_dir, images);
     break;
   case hrt::model::Task::Segment:
-    ok = validate<hrt::postprocess::SegmentResultMap>(algo, model_options, input, draw_dir, images);
+    ok = validate<hrt::postprocess::SegmentResultMap>(*algo, model_options, *paths, draw_dir, images);
     break;
   case hrt::model::Task::Embedding:
-    ok = validate<hrt::postprocess::EmbeddingResult>(algo, model_options, input, draw_dir, images);
+    ok = validate<hrt::postprocess::EmbeddingResult>(*algo, model_options, *paths, draw_dir, images);
     break;
   }
 
