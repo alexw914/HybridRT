@@ -42,11 +42,9 @@ protected:
 private:
   auto bind_tensors(bool input, const core::Buffers& buffers) -> bool;
 
-  auto read_io(bool input) -> bool;
+  auto read_io(const ov_model_t* model, bool input) -> bool;
 
   SharedPtr<ov_core_t> core_;
-  SharedPtr<ov_model_t> model_;
-  SharedPtr<ov_tensor_t> weights_;
   SharedPtr<ov_compiled_model_t> compiled_model_;
   ov_infer_request_t* request_ = nullptr;
   Vector<ov_tensor_t*> input_tensors_;

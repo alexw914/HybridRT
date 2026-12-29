@@ -6,6 +6,7 @@
 
 #include "include/preprocess/metal_image_preprocessor.hpp"
 
+#include <kitzoo/core/scopeguard.hpp>
 #include <kitzoo/log/logger.hpp>
 
 #import <Foundation/Foundation.h>
@@ -122,6 +123,11 @@ auto MetalImagePreprocessor::fused_batch(std::span<core::Image* const> dsts, std
     id<MTLCommandBuffer> command = [state_->queue commandBuffer];
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
     KZ_CHECK_RETURN(command != nil && encoder != nil, false, "metal: command allocation failed");
+    bool ended = false;
+    KZ_SCOPE_EXIT {
+      if (!ended)
+        [encoder endEncoding];
+    };
     [encoder setComputePipelineState:state_->pipeline];
     for (std::size_t i = 0; i < dsts.size(); ++i) {
       auto& dst = *dsts[i];
@@ -196,6 +202,7 @@ auto MetalImagePreprocessor::fused_batch(std::span<core::Image* const> dsts, std
       [encoder dispatchThreads:MTLSizeMake(params.dw, params.dh, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
     }
     [encoder endEncoding];
+    ended = true;
     [command commit];
     // The wrapped host images must not be released or reused before the GPU is done with them.
     [command waitUntilCompleted];

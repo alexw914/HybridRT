@@ -385,7 +385,14 @@ impl<'a> Image<'a> {
                 "row pitch {pitch} is smaller than a row ({row_bytes})"
             )));
         }
-        let needed = (rows - 1) * pitch + row_bytes;
+        let Some(needed) = (rows - 1)
+            .checked_mul(pitch)
+            .and_then(|bytes| bytes.checked_add(row_bytes))
+        else {
+            return Err(invalid(format!(
+                "row pitch {pitch} overflows buffer size for {format:?} {width}x{height}"
+            )));
+        };
         if data.len() < needed {
             return Err(invalid(format!(
                 "{format:?} {width}x{height} needs {needed} bytes, got {}",

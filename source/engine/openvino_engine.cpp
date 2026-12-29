@@ -103,6 +103,7 @@ auto OpenVinoEngine::do_initialize(const hrtc::EngineParam& param, const kitzoo:
   if (!check_status(ov_core_create(&raw_core), "create core"))
     return false;
   core_.reset(raw_core, ov_core_free);
+  SharedPtr<ov_tensor_t> weights;
   if (param.data != nullptr && !param.data->empty()) {
     std::int64_t weights_size = static_cast<std::int64_t>(param.data->size());
     const ov_shape_t weights_shape{.rank = 1, .dims = &weights_size};
@@ -111,17 +112,17 @@ auto OpenVinoEngine::do_initialize(const hrtc::EngineParam& param, const kitzoo:
                                                      &raw_weights),
                       "create IR weights tensor"))
       return false;
-    weights_.reset(raw_weights, ov_tensor_free);
+    weights.reset(raw_weights, ov_tensor_free);
   }
   ov_model_t* raw_model = nullptr;
   if (!check_status(ov_core_read_model_from_memory_buffer(core_.get(),
                                                           reinterpret_cast<const char*>(param.proto->data()),
-                                                          param.proto->size(), weights_.get(), &raw_model),
+                                                          param.proto->size(), weights.get(), &raw_model),
                     "read IR model"))
     return false;
-  model_.reset(raw_model, ov_model_free);
+  const SharedPtr<ov_model_t> model(raw_model, ov_model_free);
 
-  if (!read_io(true) || !read_io(false))
+  if (!read_io(model.get(), true) || !read_io(model.get(), false))
     return false;
 
   ov_property_t properties[2]{{ov_property_key_hint_inference_precision, "f32"}, {}};
@@ -140,7 +141,7 @@ auto OpenVinoEngine::do_initialize(const hrtc::EngineParam& param, const kitzoo:
   }
   ov_compiled_model_t* raw_compiled = nullptr;
   if (!check_status(
-          ov_core_compile_model_props(core_.get(), model_.get(), "CPU", property_count, properties, &raw_compiled),
+          ov_core_compile_model_props(core_.get(), model.get(), "CPU", property_count, properties, &raw_compiled),
           "compile model"))
     return false;
   compiled_model_.reset(raw_compiled, ov_compiled_model_free);
@@ -160,8 +161,6 @@ auto OpenVinoEngine::do_release() -> void {
   output_indexes_.clear();
   request_ = nullptr;
   compiled_model_.reset();
-  model_.reset();
-  weights_.reset();
   core_.reset();
 }
 
@@ -170,8 +169,6 @@ auto OpenVinoEngine::clone() const -> UniquePtr<Engine> {
     return nullptr;
   auto cloned = std::make_unique<OpenVinoEngine>();
   cloned->core_ = core_;
-  cloned->weights_ = weights_;
-  cloned->model_ = model_;
   cloned->compiled_model_ = compiled_model_;
   if (!check_status(ov_compiled_model_create_infer_request(compiled_model_.get(), &cloned->request_),
                     "create cloned infer request"))
@@ -234,9 +231,9 @@ auto OpenVinoEngine::inference(KZ_MAYBE_UNUSED core::Stream* stream) -> bool {
   return check_status(ov_infer_request_infer(request_), "run inference");
 }
 
-auto OpenVinoEngine::read_io(bool input) -> bool {
+auto OpenVinoEngine::read_io(const ov_model_t* model, bool input) -> bool {
   size_t count = 0;
-  const auto status = input ? ov_model_inputs_size(model_.get(), &count) : ov_model_outputs_size(model_.get(), &count);
+  const auto status = input ? ov_model_inputs_size(model, &count) : ov_model_outputs_size(model, &count);
   if (!check_status(status, input ? "query input count" : "query output count"))
     return false;
   if (count == 0) {
@@ -250,8 +247,8 @@ auto OpenVinoEngine::read_io(bool input) -> bool {
   auto& indexes = input ? input_indexes_ : output_indexes_;
   for (std::size_t i = 0; i < count; ++i) {
     ov_output_const_port_t* port = nullptr;
-    const auto port_status = input ? ov_model_const_input_by_index(model_.get(), i, &port)
-                                   : ov_model_const_output_by_index(model_.get(), i, &port);
+    const auto port_status =
+        input ? ov_model_const_input_by_index(model, i, &port) : ov_model_const_output_by_index(model, i, &port);
     if (!check_status(port_status, input ? "query input port" : "query output port"))
       return false;
 
