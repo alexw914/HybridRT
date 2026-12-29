@@ -202,7 +202,7 @@ def _boxes(data):
         return dict(boxes=np.zeros((0, 4), np.float32), scores=empty, class_ids=np.zeros(0, np.int64),
                     track_ids=np.zeros(0, np.int64))
     return dict(
-        boxes=np.stack([boxes["x"], boxes["y"], boxes["width"], boxes["height"]], axis=1).astype(np.float32),
+        boxes=np.stack([boxes["x"], boxes["y"], boxes["width"], boxes["height"]], axis=1),
         scores=boxes["score"].copy(),
         class_ids=boxes["class_id"].copy(),
         track_ids=boxes["track_id"].copy(),
@@ -215,15 +215,15 @@ def _rotated(data):
         return RotatedResult(np.zeros((0, 5), np.float32), np.zeros(0, np.float32), np.zeros(0, np.int64),
                              np.zeros(0, np.int64))
     columns = [boxes[name] for name in ("center_x", "center_y", "width", "height", "angle")]
-    return RotatedResult(np.stack(columns, axis=1).astype(np.float32), boxes["score"].copy(),
+    return RotatedResult(np.stack(columns, axis=1), boxes["score"].copy(),
                          boxes["class_id"].copy(), boxes["track_id"].copy())
 
 
 def _keypoints(data):
-    offsets = np.ctypeslib.as_array(data.keypoint_offsets, (data.count + 1,)).copy()
+    offsets = np.ctypeslib.as_array(data.keypoint_offsets, (data.count + 1,))
     total = int(offsets[-1])
     points = _array(data.keypoints, total)
-    values = (np.stack([points["x"], points["y"], points["score"]], axis=1).astype(np.float32)
+    values = (np.stack([points["x"], points["y"], points["score"]], axis=1)
               if points is not None else np.zeros((0, 3), np.float32))
     visible = points["visible"].copy() if points is not None else np.zeros(0, np.int32)
     counts = np.diff(offsets)

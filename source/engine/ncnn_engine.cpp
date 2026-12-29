@@ -194,6 +194,13 @@ auto NcnnEngine::inference(core::Stream* stream) -> bool {
     }
     auto& output = *outputs_[i];
     const auto stride = tensor_stride(mat);
+    if (output.memory()->memory_type() == core::MemoryType::Cpu && stride == output.stride()) {
+      auto* dst = output.memory()->mutable_cpu(stream);
+      if (dst == nullptr)
+        return false;
+      std::memcpy(dst, mat.data, stride.front());
+      continue;
+    }
     auto view =
         core::Memory::wrap(core::MemoryType::Cpu, mat.data, 0, stride.front(), output.memory()->shape(), stride);
     if (view == nullptr || !core::Memory::copy(*output.memory(), *view, core::CopyPolicy::DirectCopy, stream))

@@ -5,6 +5,52 @@ Before/after optimization records, newest first. Current benchmark results and r
 Each entry states the cause/change, measurement conditions, data, and validation or limits. Values are historical for that source revision; later entries may supersede them. Missing historical settings are marked rather than inferred.
 
 
+## 2026-12-29: trim hot-path allocations in preprocessing, engines, C API and Python bindings
+
+Several hot paths performed avoidable per-call allocations, redundant passes or extra copies:
+- `ImagePreprocessor::process()` allocated `done` before taking the fused-batch branch,
+  `process_fused()` pushed into unreserved vectors, and `scratch()` called `reshape()` on
+  every frame even when format, size and data type were unchanged.
+- `CpuImagePreprocessor::convert_normalize()` converted the whole image before overwriting
+  the normalized ROI, and `normalize()` ran separate `cv::subtract` and `cv::multiply` passes
+  on planar/gray float32 images instead of a single `convertTo`.
+- `RknnEngine::inference()` unconditionally called `sync_to_device()` on `DmaBuffer` inputs
+  instead of `device(stream)` (syncing only when `SyncedHead::AtCpu`).
+- `NcnnEngine::inference()` wrapped every output with `Memory::wrap()` and `Memory::copy()`
+  even when the destination was a same-stride CPU buffer suitable for direct `std::memcpy`.
+- `source/capi/hrt.cpp` routed single-image `hrt_model_process()` through the batch path
+  (allocating a `std::set` and two `Vector`s per call) and retained unused `HrtResult::value`
+  copies for non-segment tasks; `bindings/python/hybridrt/_model.py` called `.astype(np.float32)`
+  (copying already-`float32` stacked arrays) and copied temporary keypoint `offsets`.
+
+**Measurement:** Apple M5 Pro, macOS 27.2.1, Apple Clang 21.0.0, Release (`build/release`),
+OpenCV 4.10.0, one caller and OpenCV single-threaded, CPU affinity unavailable. Google Benchmark
+`hybridrt_bench_preprocess`, 3 repetitions, >=0.5 s each after >=0.2 s warmup; median wall time
+in ms. Baseline `5564d06` vs current working tree (non-interleaved).
+
+| Case | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| `BM_Batch/4/8` (`metal_host_source`, 1920x1080 → 640x640, B4) | 0.892 | 0.812 | -9.0% |
+| `BM_Batch/8/8` (`metal_host_source`, 1920x1080 → 640x640, B8) | 1.67 | 1.48 | -11.4% |
+| `BM_Convert/5` (`RGB_to_planar_RGB_f32_resize_normalize`) | 0.675 | 0.659 | -2.4% |
+| `BM_Convert/6` (`RGB_to_planar_BGR_f32_resize_normalize`) | 0.674 | 0.674 | 0.0% |
+| `BM_Convert/7` (`BGR_to_planar_RGB_f32_resize_normalize`) | 0.670 | 0.660 | -1.5% |
+| `BM_Convert/8` (`RGB_to_BGR_f32_resize_normalize`) | 1.07 | 1.05 | -1.9% |
+| `BM_Task/0` (`detect`, CPU) | 0.419 | 0.424 | +1.2% |
+| `BM_Task/1` (`segment`, CPU) | 0.419 | 0.412 | -1.7% |
+| `BM_Task/2` (`pose`, CPU) | 0.419 | 0.418 | -0.2% |
+| `BM_Batch/4/0` (`cpu_1_thread`, 1920x1080 → 640x640, B4) | 2.19 | 2.22 | +1.4% |
+
+**Validation / limits:** 65/65 targeted CTest cases (`ImagePreprocessorTest`, `HrtTest`,
+`hybridrt_test_rust`, `ImageModelTest`, `OcrModelTest`) passed (10 CUDA/RGA/DVPP skipped), and
+`python3 -m py_compile` passed. Host CPU time on `BM_Batch/4/8` and `BM_Batch/8/8` dropped
+from 0.047 / 0.087 ms to 0.045 / 0.085 ms; part of the Metal wall-time gain may reflect
+run-to-run GPU scheduling variation. `BM_Task` and `BM_Batch/4/0` take the already-fused CPU
+path and stay within ~1% noise. `scratch()` staging reuse (CUDA/RGA/DVPP), `RknnEngine`
+`DMA_BUF_IOCTL_SYNC` reduction (RK3588), `NcnnEngine` direct `memcpy`, C API single-image
+allocations and Python binding copies were not timed locally; Linux, Windows, Python pytest and
+non-ORT backends remain unverified.
+
 ## 2026-10-30: submit Metal preprocessing batches together
 
 Each fused Metal sample previously submitted a command buffer and waited before the next sample.

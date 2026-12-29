@@ -67,12 +67,10 @@ struct HrtModel {
       model;
 };
 
-// `value` owns the mask pixels the views point at; the flattened arrays keep
+// `segment` owns the mask pixels the views point at; the flattened arrays keep
 // their capacity across calls.
 struct HrtResult {
-  std::variant<std::monostate, postprocess::DetectResultMap, postprocess::RotatedResultMap, postprocess::ClassifyResult,
-               postprocess::KeypointResultMap, postprocess::SegmentResultMap, postprocess::EmbeddingResult>
-      value;
+  postprocess::SegmentResultMap segment;
   hrt::Vector<HrtBox> boxes;
   hrt::Vector<HrtRotatedBox> rotated_boxes;
   hrt::Vector<std::size_t> keypoint_offsets;
@@ -222,8 +220,8 @@ auto fill(HrtResult& result, const postprocess::ClassifyResult& value) -> void {
 }
 
 // The embedding is one output in the classify score arrays.
-auto fill(HrtResult& result, const postprocess::EmbeddingResult& value) -> void {
-  result.scores.assign(value.begin(), value.end());
+auto fill(HrtResult& result, postprocess::EmbeddingResult&& value) -> void {
+  result.scores = std::move(value);
   result.score_offsets.assign({0, result.scores.size()});
   result.data.count = 1;
   result.data.score_offsets = result.score_offsets.data();
@@ -261,7 +259,7 @@ auto fill(HrtResult& result, const postprocess::SegmentResultMap& value) -> void
 }
 
 auto clear(HrtResult& result) -> void {
-  result.value.emplace<std::monostate>();
+  result.segment.clear();
   result.boxes.clear();
   result.rotated_boxes.clear();
   result.keypoint_offsets.clear();
@@ -276,7 +274,12 @@ template <typename Result>
 auto assign(HrtResult& result, HrtTask task, Result&& value) -> void {
   clear(result);
   result.data.task = task;
-  fill(result, result.value.template emplace<std::decay_t<Result>>(std::forward<Result>(value)));
+  if constexpr (std::is_same_v<std::decay_t<Result>, postprocess::SegmentResultMap>) {
+    result.segment = std::forward<Result>(value);
+    fill(result, result.segment);
+  } else {
+    fill(result, std::forward<Result>(value));
+  }
 }
 
 auto wrap_image(const HrtImage& image, std::string_view caller, HrtStatus& status) -> std::optional<core::Image> {
@@ -549,7 +552,23 @@ auto hrt_model_batch(const HrtModel* model) -> std::size_t {
 }
 
 auto hrt_model_process(HrtModel* model, const HrtImage* image, const HrtRect* roi, HrtResult* result) -> HrtStatus {
-  return hrt_model_process_batch(model, image, roi, 1, &result);
+  begin();
+  if (model == nullptr || image == nullptr || result == nullptr)
+    return fail(HRT_STATUS_INVALID_ARGUMENT, "hrt_model_process: null argument");
+  HrtStatus status = HRT_STATUS_OK;
+  auto src = wrap_image(*image, "hrt_model_process", status);
+  if (!src)
+    return status;
+  const auto rect = roi != nullptr ? core::Rect{roi->x, roi->y, roi->width, roi->height} : core::Rect{};
+  return std::visit(
+      [&](auto& image_model) -> HrtStatus {
+        auto output = image_model->process_sync(*src, rect);
+        if (!output)
+          return fail_logged(HRT_STATUS_PROCESS_FAILED, "processing of algo " + model->algo + " failed");
+        assign(*result, model->task, std::move(*output));
+        return HRT_STATUS_OK;
+      },
+      model->model);
 }
 
 auto hrt_model_process_batch(HrtModel* model, const HrtImage* images, const HrtRect* rois, std::size_t count,
@@ -557,14 +576,17 @@ auto hrt_model_process_batch(HrtModel* model, const HrtImage* images, const HrtR
   begin();
   if (model == nullptr || images == nullptr || results == nullptr || count == 0)
     return fail(HRT_STATUS_INVALID_ARGUMENT, "hrt_model_process_batch: null argument or empty batch");
-  hrt::Set<HrtResult*> unique;
   hrt::Vector<core::Image> srcs;
   hrt::Vector<core::Rect> rects;
   srcs.reserve(count);
   rects.reserve(count);
   for (std::size_t i = 0; i < count; ++i) {
-    if (results[i] == nullptr || !unique.insert(results[i]).second)
+    if (results[i] == nullptr)
       return fail(HRT_STATUS_INVALID_ARGUMENT, "hrt_model_process_batch: null or repeated result");
+    for (std::size_t j = 0; j < i; ++j) {
+      if (results[j] == results[i])
+        return fail(HRT_STATUS_INVALID_ARGUMENT, "hrt_model_process_batch: null or repeated result");
+    }
     HrtStatus status = HRT_STATUS_OK;
     auto src = wrap_image(images[i], "hrt_model_process_batch", status);
     if (!src)

@@ -229,10 +229,6 @@ auto ImagePreprocessor::process(std::span<core::Image> dsts, std::span<const cor
   KZ_CHECK_RETURN(!srcs.empty() && dsts.size() == srcs.size() && (src_rects.empty() || src_rects.size() == srcs.size()),
                   std::nullopt, "ImagePreprocessor: got {} targets and {} source rects for {} sources", dsts.size(),
                   src_rects.size(), srcs.size());
-  Vector<std::optional<ImageTransform>> done(srcs.size());
-  auto run_sample = [&](ImagePreprocessor& processor, std::size_t i) -> void {
-    done[i] = processor.process(dsts[i], srcs[i], src_rects.empty() ? core::Rect{} : src_rects[i], param, stream);
-  };
   // Staging keeps the formats, so the fused check holds before it.
   const auto fuses_all = [&]() -> bool {
     for (std::size_t i = 0; i < srcs.size(); ++i) {
@@ -241,6 +237,12 @@ auto ImagePreprocessor::process(std::span<core::Image> dsts, std::span<const cor
     }
     return true;
   };
+  if (type() != ImagePreprocessorType::Cpu && srcs.size() > 1 && fuses_all())
+    return process_fused(dsts, srcs, src_rects, param, stream);
+  Vector<std::optional<ImageTransform>> done(srcs.size());
+  auto run_sample = [&](ImagePreprocessor& processor, std::size_t i) -> void {
+    done[i] = processor.process(dsts[i], srcs[i], src_rects.empty() ? core::Rect{} : src_rects[i], param, stream);
+  };
   if (type() == ImagePreprocessorType::Cpu && srcs.size() > 1) {
     while (lanes_.size() + 1 < srcs.size())
       lanes_.push_back(create(ImagePreprocessorType::Cpu));
@@ -248,8 +250,6 @@ auto ImagePreprocessor::process(std::span<core::Image> dsts, std::span<const cor
       for (auto i = static_cast<std::size_t>(range.start); i < static_cast<std::size_t>(range.end); ++i)
         run_sample(i == 0 ? *this : *lanes_[i - 1], i);
     });
-  } else if (srcs.size() > 1 && fuses_all()) {
-    return process_fused(dsts, srcs, src_rects, param, stream);
   } else {
     // Device samples run in stream order and reuse one set of scratch images.
     for (std::size_t i = 0; i < srcs.size(); ++i)
@@ -329,6 +329,10 @@ auto ImagePreprocessor::process_fused(std::span<core::Image> dsts, std::span<con
   Vector<ImageTransform> locals;
   Vector<const core::Image*> inputs;
   Vector<core::Image*> outputs;
+  transforms.reserve(srcs.size());
+  locals.reserve(srcs.size());
+  inputs.reserve(srcs.size());
+  outputs.reserve(srcs.size());
   for (std::size_t i = 0; i < srcs.size(); ++i) {
     bool to_cpu = false;
     const auto rect = src_rects.empty() ? core::Rect{} : src_rects[i];
@@ -437,6 +441,8 @@ auto ImagePreprocessor::scratch(UniquePtr<core::Image>& slot, core::MemoryType m
                                 core::DataType data_type, core::Size size) -> core::Image* {
   if (slot == nullptr || slot->memory()->memory_type() != memory_type)
     slot = std::make_unique<core::Image>(memory_type, format, data_type, size);
+  else if (slot->format() == format && slot->size() == size && slot->data_type() == data_type)
+    return slot.get();
   else if (!slot->reshape(format, size, data_type))
     return nullptr;
   return slot->valid() ? slot.get() : nullptr;

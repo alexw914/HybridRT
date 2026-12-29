@@ -214,7 +214,7 @@ auto RknnEngine::inference(core::Stream* stream) -> bool {
   for (std::size_t i = 0; i < inputs_.size(); ++i) {
     const auto& memory = inputs_[i]->memory();
     if (memory->memory_type() == core::MemoryType::DmaBuffer) {
-      if (!memory->sync_to_device(stream))
+      if (memory->device(stream) == 0)
         return false;
     } else {
       std::memcpy(input_mems_[i]->virt_addr, memory->cpu(stream), memory->bytes());

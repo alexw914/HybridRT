@@ -330,14 +330,19 @@ auto CpuImagePreprocessor::convert_normalize(core::Image& dst, const core::Image
     return false;
   cv::split(inter(src, src_base), planes_.data());
   const auto swap = is_rgb(src.format()) != is_rgb(dst.format());
+  const auto whole = cv_rect(dst.rect());
   const auto rect = cv_rect(roi);
   for (int i = 0; i < 3; ++i) {
     const auto c = static_cast<std::size_t>(i);
     const auto& input = planes_[static_cast<std::size_t>(swap ? 2 - i : i)];
     auto output = plane(dst, dst_base, i);
     // Padding outside a normalized ROI must retain its unnormalized value.
-    if (roi != dst.rect())
-      input.convertTo(output, CV_32F);
+    if (rect != whole) {
+      for (const auto& border : borders(whole, rect)) {
+        if (!border.empty())
+          input(border).convertTo(output(border), CV_32F);
+      }
+    }
     const auto alpha = 1.0 / static_cast<double>(stddev[c]);
     input(rect).convertTo(output(rect), CV_32F, alpha, -static_cast<double>(mean[c]) * alpha);
   }
@@ -399,8 +404,8 @@ auto CpuImagePreprocessor::normalize(core::Image& image, const core::Rect& roi, 
     if (mean[c] == 0.0F && stddev[c] == 1.0F)
       continue;
     cv::Mat region = plane(image, base, i)(rect);
-    cv::subtract(region, cv::Scalar(scalar(mean)[i]), region);
-    cv::multiply(region, cv::Scalar(inverse(stddev)[i]), region);
+    const auto alpha = 1.0 / static_cast<double>(stddev[c]);
+    region.convertTo(region, -1, alpha, -static_cast<double>(mean[c]) * alpha);
   }
   return true;
 }
