@@ -400,7 +400,7 @@ TEST(ImagePreprocessorTest, ConvertsPaddedBytePlanesAndSwapsEqualSizeCrops) {
   using namespace hrt::core;
   using namespace hrt::preprocess;
   auto src = uniform_bgr(9, 5, {}, 32);
-  std::iota(src.pixels.begin(), src.pixels.end(), 0);
+  std::iota(src.pixels.begin(), src.pixels.end(), std::uint8_t{0});
   auto cpu = ImagePreprocessor::create(ImagePreprocessorType::Cpu);
   const Rect crop{2, 1, 5, 3};
   for (const auto format : {ImageFormat::PlanarRgb, ImageFormat::PlanarBgr, ImageFormat::InterRgb}) {
@@ -665,7 +665,7 @@ TEST(ImagePreprocessorTest, CopiesStagedBatchesBackAfterFusionOrFallback) {
   using namespace hrt::core;
   using namespace hrt::preprocess;
   auto first = uniform_bgr(16, 8, {}, 64);
-  std::iota(first.pixels.begin(), first.pixels.end(), 0);
+  std::iota(first.pixels.begin(), first.pixels.end(), std::uint8_t{0});
   const auto second = uniform_bgr(16, 8, {10, 20, 30}, 64);
   const hrt::Array<Image, 2> srcs{first.image, second.image};
   hrt::Array<Image, 2> dsts{Image(MemoryType::Cpu, ImageFormat::InterRgb, DataType::Uint8, {5, 3}, {60, 20, 3}),
