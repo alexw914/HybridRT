@@ -248,6 +248,50 @@ auto resolution_cases(benchmark::Benchmark* bench) -> void {
   }
 }
 
+#ifdef __APPLE__
+// Rotate eight host frames. Charge new Image views to the call, keeping pixel allocation outside the timer.
+auto BM_MetalFrames(benchmark::State& state) -> void {
+  using namespace hrt::core;
+  using namespace hrt::preprocess;
+  cv::setNumThreads(1);
+  auto processor = ImagePreprocessor::create(ImagePreprocessorType::Metal);
+  if (!processor) {
+    state.SkipWithMessage("Metal preprocessing is unavailable");
+    return;
+  }
+  const auto mode = state.range(0);
+  static constexpr hrt::Array<const char*, 3> kLabels{"reuse", "wrap_input", "wrap_both"};
+  state.SetLabel(kLabels.at(static_cast<std::size_t>(mode)));
+  hrt::Array<cv::Mat, 8> frames;
+  hrt::Vector<std::optional<Image>> sources;
+  for (auto& frame : frames) {
+    frame.create(1080, 1920, CV_8UC3);
+    cv::randu(frame, 0, 256);
+    sources.push_back(hrt::bench::wrap_bgr(frame));
+  }
+  cv::Mat planes(3 * 640, 640, CV_32F);
+  const auto wrap_target = [&]() -> std::optional<Image> {
+    return Image::wrap(MemoryType::Cpu, planes.data, ImageFormat::PlanarRgb, {640, 640}, DataType::Float32);
+  };
+  const auto target = wrap_target();
+  ImagePreprocessorParam param;
+  param.resize_type = ResizeType::LetterBox;
+  param.std = {255, 255, 255};
+  param.pad_value = {114, 114, 114};
+  std::size_t i = 0;
+  for (auto _ : state) {
+    const auto src = mode == 0 ? sources.at(i) : hrt::bench::wrap_bgr(frames.at(i));
+    auto dst = mode == 2 ? wrap_target() : target;
+    if (!src || !dst || !processor->process(*dst, *src, {}, param)) {
+      state.SkipWithError("Metal frame preprocessing failed");
+      break;
+    }
+    benchmark::DoNotOptimize(dst->memory()->cpu());
+    i = (i + 1) % frames.size();
+  }
+}
+#endif
+
 // CUDA letterbox into device memory: 0 uploads a host frame first, 1 starts from a device frame, 2 only uploads,
 // 3 crops a 480x960 person-sized region of a host frame, as a cascaded classifier does.
 auto BM_CudaResolution(benchmark::State& state) -> void {
@@ -467,6 +511,9 @@ BENCHMARK(BM_Resolution)
     ->Unit(benchmark::kMillisecond)
     ->UseRealTime()
     ->MeasureProcessCPUTime();
+#ifdef __APPLE__
+BENCHMARK(BM_MetalFrames)->DenseRange(0, 2)->Unit(benchmark::kMillisecond)->UseRealTime()->MeasureProcessCPUTime();
+#endif
 BENCHMARK(BM_CudaResolution)->Apply(cuda_cases)->Unit(benchmark::kMillisecond)->UseRealTime();
 BENCHMARK(BM_RgaResolution)->Apply(rga_cases)->Unit(benchmark::kMillisecond)->UseRealTime();
 BENCHMARK(BM_Batch)

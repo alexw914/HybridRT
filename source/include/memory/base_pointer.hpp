@@ -11,7 +11,22 @@
 
 #include <kitzoo/memory/bytebuffer.hpp>
 
+#ifdef __APPLE__
+#include <kitzoo/thread/spinlock.hpp>
+
+namespace hrt::backend {
+struct MetalBuffer;
+}
+#endif
+
 namespace hrt::memory {
+
+#ifdef __APPLE__
+struct MetalMapping {
+  kitzoo::thread::SpinLock mutex;
+  SharedPtr<backend::MetalBuffer> buffer;
+};
+#endif
 
 struct BasePointer {
   explicit BasePointer(core::MemoryType memory_type) : memory_type_(memory_type) {}
@@ -34,6 +49,9 @@ struct BasePointer {
   bool owned_ = false;
   core::SyncedHead head_ = core::SyncedHead::Synced;
   kitzoo::memory::ByteBuffer host_storage_;
+#ifdef __APPLE__
+  MetalMapping metal_; // Shared by ref() views and destroyed before the host storage.
+#endif
   // Frees owned storage outside host_storage_ (device or pinned host); null
   // for host_storage_ and wrapped storage.
   void (*release_)(BasePointer&) = nullptr;

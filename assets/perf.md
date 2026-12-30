@@ -4,6 +4,224 @@ Before/after optimization records, newest first. Current benchmark results and r
 
 Each entry states the cause/change, measurement conditions, data, and validation or limits. Values are historical for that source revision; later entries may supersede them. Missing historical settings are marked rather than inferred.
 
+## 2026-12-30: reuse Metal host mappings and sample exact pixel centers
+
+### Rechecking the earlier single-image result
+
+All old and new runs in this comparison used the same Mac mini (Mac16,10, M4,
+24 GB, macOS 27.3.1). The M5 Pro results in the historical entries and
+`benchmark.md` are separate. The earlier JSON files identify the same host,
+CPU count, benchmark version and Release build on both sides. The Metal host
+and embedded shader object files were byte-identical between `f51bb85` and
+the CPU/batch changes below. A single host image bypasses batch dispatch and
+staging copies, then runs the fused Metal path.
+
+For `BM_Resolution/1920/1080/640/640/1`, dividing independent medians gave
++5.0% in three pairs and +3.2% in five pairs. Taking the median of the
+within-pair changes gave -1.58% and +0.57%, respectively. A further 32 runs
+of the original two executables used four ABBA and four BAAB blocks. Comparing
+the two version means within each block gave a median change of -1.75%, with
+seven of eight blocks faster. The median absolute changes between repeats of
+the same executable were 1.66% and 4.76%. The earlier slowdown did not
+reproduce consistently.
+
+### Bottleneck and changes
+
+Temporary CPU timers around encoding, commit and completion, plus Metal GPU
+timestamps, showed a large variable wait. In two 400-call windows of the
+unchanged 1080p case, completion took 560 and 700 µs of 575 and 718 µs total.
+GPU time inside those waits was 169 and 313 µs. Wrapping the two host buffers
+itself took about 11 µs. Timing the wrapper alone misses the cost of submitting
+new resources to the driver. The synchronous wait still protects host storage.
+
+Each CPU allocation now retains at most one shared Metal buffer, reused only
+on the same device for a covered byte range. Views share the mapping. Resizing
+the allocation drops it before freeing the old storage. Concurrent requests
+can use a transient mapping. For linear resize with odd integer factors on
+both axes, CPU and Metal share the same eligibility check. Metal fetches the
+center pixel once instead of reading four neighbors.
+
+In separate four-pair trials at 1080p → 640×640, mapping reuse alone moved
+the median from 0.5614 to 0.3959 ms. Adding center sampling to that prototype
+moved it from 0.4567 to 0.3527 ms in a separate run. These figures come from
+different runs and the percentages cannot be added.
+
+### Integrated measurements
+
+The baseline includes the CPU and batch changes below. Both libraries were
+linked against the same benchmark object. Apple Clang 21, CMake 4.4.3,
+Release -O3, OpenCV 5.0.0, Google Benchmark 1.9.5, one caller and one OpenCV
+thread, no affinity. ABBA then BAAB, at least 0.2 s warmup and 0.5 s timed
+per case in each process. Random host BGR uint8 to planar RGB FP32, linear
+letterbox, pad 114, std 255. No inference. Times are median wall ms per
+call or batch. The last column gives the median of four adjacent paired
+changes, calculated before rounding.
+
+| Case (Metal unless marked CPU) | Before | After | Change | Paired change |
+| --- | ---: | ---: | ---: | ---: |
+| 1920×1080 → 640×640 | 0.5745 | 0.3254 | -43.3% | -43.1% |
+| 1920×1080 → 1280×1280 | 1.1380 | 0.6731 | -40.8% | -40.5% |
+| 2560×1440 → 640×640 | 0.7325 | 0.4468 | -39.0% | -39.6% |
+| 2560×1440 → 1280×1280 | 1.3117 | 0.8287 | -36.8% | -37.9% |
+| 3840×2160 → 640×640 | 0.9861 | 0.5039 | -48.9% | -48.7% |
+| 3840×2160 → 1280×1280 | 1.6191 | 0.7157 | -55.8% | -55.8% |
+| 1080p → 640×640, B1 | 0.5989 | 0.3378 | -43.6% | -43.5% |
+| 1080p → 640×640, B4 | 1.7839 | 0.7722 | -56.7% | -55.5% |
+| 8 frames, reuse both views | 0.7323 | 0.3663 | -50.0% | -44.3% |
+| 8 frames, wrap input each call | 0.6752 | 0.5293 | -21.6% | -23.5% |
+| 8 frames, wrap both each call | 0.6266 | 0.6034 | -3.7% | -3.6% |
+| CPU control, 1080p → 640×640 | 0.2470 | 0.2502 | +1.3% | +1.4% |
+| CPU control, wrap only (ns) | 79.6355 | 80.0418 | +0.5% | +0.4% |
+
+`BM_Resolution` reuses a single image and target. `BM_Batch` times the span
+API and reports whole batches. All 24 paired resolution comparisons on Metal
+improved. At 1080p → 640×640, process CPU time during Metal preprocessing
+fell from 0.1944 to 0.0347 ms. The CPU implementation still had lower single
+image latency for that case on this M4. A CPU-only recheck gave 0.2469 → 0.2496 ms
+over six pairs (+1.1%). A test rebuild and rerun overlapped the first two
+pairs. The four isolated pairs gave 0.2469 → 0.2478 ms (+0.3%).
+
+`BM_MetalFrames/0`, `/1` and `/2` rotate eight 1080p inputs into a 640×640
+target and include view construction when requested. All pixel storage is
+allocated before timing. Rewrapping both input and output lost the mapping
+benefit, with two faster and two slower pairs. Rewrapping the input alone
+improved in all four pairs. The cache stores a Metal view of live host pages,
+never a copy of the pixels. The CPU-only `BM_ImageLayout/0` control wraps
+640×480 RGB with a 1,984-byte row pitch.
+
+Three new Metal tests cover odd ratios and offset crops, changed pixels and
+storage reallocation across shared views, and concurrent cropped reads. Each
+passed 20 repetitions. A separate comparison against the old Metal code and
+shader matched all 1,446 output buffers byte for byte, including padding,
+and all source/destination regions and input sizes. It covered BGR, RGB, gray,
+NV12 and NV21, planar and interleaved outputs, uint8 and FP32, the three
+interpolation modes and the six resolution cases. CTest passed 220 cases,
+including all 24 CPU/Metal → ORT CoreML batch pipeline smoke cases within
+`bench_pipeline`. Thirteen platform-specific tests skipped. The NHWC check
+used the local classifier adaptation described below. The postprocessing
+benchmark was excluded. No other hardware was timed.
+
+## 2026-12-30: faster CPU resize, fewer copies and simpler batch preprocessing
+
+At odd integer shrink factors on both axes, each linear sample lands on a source
+pixel center. For uint8 inputs the CPU now selects `INTER_NEAREST_EXACT` in this
+case using the actual crop and resized region. Other linear ratios keep
+`INTER_LINEAR`. Equal-size RGB/BGR swaps, byte-plane split/merge and same-size
+fused crops avoid intermediate copies. For full-image, zero-mean interleaved FP32
+output, `multiply` preserves the original rounding while removing two passes.
+Batches write transforms once and share the copy-back loop after checking the
+staged pitches. Direct copies reuse the layout already allocated by `scratch`.
+
+Apple M4, macOS 27.3.1, Apple Clang 21, Release -O3, OpenCV 5.0.0, Google Benchmark
+1.9.5. One caller, one OpenCV thread, no affinity. Before is `f51bb85`, after is
+the integrated change. Three paired runs in AB, BA, AB order, ≥0.2 s warmup and
+≥0.5 s measurement each. Median wall ms per call or whole batch, percentages from
+unrounded times. Only preprocessing was timed. CPU unless marked Metal.
+
+Resolution and batch cases use random host BGR uint8, linear letterbox to planar
+RGB FP32, pad 114, std 255. Conversion cases use 810×1080 bus.jpg, std 255 for
+FP32. Detection and OCR use the template configs. The OCR input is a crop of
+ocr_document.png. The supplementary NV12 benchmark uses a seeded random host
+frame with the same letterbox settings and checks all output values.
+
+| Case | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| 1920×1080 → 640×640 | 0.5736 | 0.2482 | -56.7% |
+| 1920×1080 → 1280×1280 | 2.0303 | 2.0187 | -0.6% |
+| 2560×1440 → 640×640 | 0.5729 | 0.5716 | -0.2% |
+| 2560×1440 → 1280×1280 | 1.5572 | 1.5670 | +0.6% |
+| 3840×2160 → 640×640 | 0.5782 | 0.5790 | +0.1% |
+| 3840×2160 → 1280×1280 | 2.4978 | 1.1277 | -54.9% |
+| 1080p → 640×640, B1 | 0.5714 | 0.2484 | -56.5% |
+| 1080p → 640×640, B4 | 2.3709 | 1.0250 | -56.8% |
+| RGB → BGR uint8 | 0.1238 | 0.0605 | -51.2% |
+| RGB → planar RGB uint8 | 0.1591 | 0.1206 | -24.2% |
+| RGB → planar BGR uint8 | 0.1632 | 0.1205 | -26.2% |
+| BGR → 640×480 planar RGB FP32 | 0.7192 | 0.7185 | -0.1% |
+| RGB → 640×480 interleaved BGR FP32 | 1.3547 | 1.2032 | -11.2% |
+| 3840×2160 NV12 → 640×640 | 4.7833 | 3.8040 | -20.5% |
+| YOLOv8n detect, bus.jpg → 640×480 | 0.4776 | 0.4753 | -0.5% |
+| PP-OCRv6 tiny recognition, 241×50 crop → 320×48 | 0.0221 | 0.0221 | -0.3% |
+| Metal, 1080p → 640×640 | 0.5541 | 0.5817 | +5.0% |
+| Metal, 1080p → 640×640, B4 | 1.6749 | 1.6631 | -0.7% |
+
+Both 3× cases saved over half the time. Other CPU resolution medians moved by
+at most 0.6%. The batch result includes the resize gain and does not isolate
+dispatch overhead. NV12 results matched the reference exactly, with substantial
+timing variance across baseline runs (4.38–5.60 ms).
+
+The Metal single-image median rose 5.0%, so a separate five-pair check repeated
+the two Metal cases and added a four-thread CPU batch. Order was BA, AB, BA, AB,
+BA with the same timing settings, 1080p → 640×640. The Metal single-image
+case was slower in three of five pairs. The ranges overlap (0.5343–0.6097 ms
+before and 0.5586–0.5913 ms after). See the same-host recheck above.
+
+| Follow-up, ms | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| CPU, B4, four OpenCV threads | 0.8734 | 0.4586 | -47.5% |
+| Metal, single image | 0.5686 | 0.5869 | +3.2% |
+| Metal, B4 | 1.6850 | 1.6563 | -1.7% |
+
+Four new regression tests cover interpolation and crops, strided channel layouts,
+full/ROI normalization, and staged batch fusion and fallback. 26 preprocessing
+tests passed locally, including Metal. Ten CUDA, RGA and DVPP cases skipped.
+All 128 CPU comparisons against the original operators matched byte for byte
+and had identical transforms. All 1,088 OpenCV 5 sampling checks matched linear
+resize. An additional 3,264 checks using the OpenCV 4.10 Python bindings verified
+sampling for 1, 3 and 4 channels. The C++ project was built with OpenCV 5 only.
+
+The pipeline smoke test ran all 24 CPU/Metal → ORT CoreML cases with 32 COCO
+images (detect, segment, pose, classify at B1/B4/B8). A separate NHWC check
+used a local GeneralClassify export with an input transpose because the original
+NHWC fixture was unavailable. Both preprocessors predicted class 608 on bus.jpg.
+Maximum difference across 1,000 scores was 4.10e-8 with ORT CPU and 0 with
+ORT CoreML (ORT 1.31.0). No end-to-end speedup was measured.
+
+## 2026-12-30: CPU preprocessing experiments before integration
+
+Linear resize computed weights even when every sample landed on a source pixel.
+The prototype used `INTER_NEAREST_EXACT` for odd integer shrink factors on both axes,
+swapped RGB/BGR directly for equal sizes and split uint8 channels into destination planes.
+It also tried a single `convertTo` for zero-mean interleaved float output with equal scales.
+
+Apple M4, macOS 27.3.1, Apple Clang 21, Release -O3, OpenCV 5.0.0, one caller,
+one OpenCV thread, no affinity. Google Benchmark 1.9.5, three rounds (AB, BA, AB),
+at least 0.2 s warmup and 0.5 s measurement each, median wall ms per call or batch.
+A is `f51bb85`, B is an isolated prototype. No inference. Resolution and batch cases
+use BGR uint8 to planar RGB FP32 letterbox, pad 114 and std 255. Conversions use
+810×1080 bus.jpg. The additional NV12 case used a temporary random-frame benchmark.
+
+| Case | A | B | Change |
+| --- | ---: | ---: | ---: |
+| 1920×1080 → 640×640 | 0.5749 | 0.2505 | -56.4% |
+| 2560×1440 → 640×640 (4× control) | 0.6057 | 0.6162 | +1.7% |
+| 3840×2160 → 1280×1280 | 2.6140 | 1.0654 | -59.2% |
+| 1920×1080 → 640×640, B4 | 2.5357 | 1.1140 | -56.1% |
+| RGB → BGR uint8 | 0.1256 | 0.0618 | -50.8% |
+| RGB → planar RGB uint8 | 0.1670 | 0.1299 | -22.2% |
+| RGB → 640×480 interleaved BGR FP32, std 255 | 1.3692 | 0.7168 | -47.6% |
+| 3840×2160 NV12 → 640×640 | 4.5839 | 3.9124 | -14.6% |
+
+All 1,088 odd-factor sampling comparisons matched linear resize. The interleaved
+`convertTo` experiment differed by up to 5.96e-8. A separate run using `multiply`
+matched all 128 CPU buffer and transform comparisons. Its three-run medians under
+the same conditions were as follows.
+
+| Case | CPU ms |
+| --- | ---: |
+| 1920×1080 → 640×640 | 0.2547 |
+| 2560×1440 → 640×640 | 0.5766 |
+| 3840×2160 → 1280×1280 | 1.0311 |
+| 1920×1080 → 640×640, B4 | 1.1100 |
+| RGB → BGR uint8 | 0.0620 |
+| RGB → planar RGB uint8 | 0.1329 |
+| RGB → 640×480 interleaved BGR FP32, std 255 | 1.2397 |
+
+22 preprocessing tests passed and 10 CUDA/RGA/DVPP tests skipped. NV12 timings
+varied considerably and the 4× control ranges overlapped. An alternate NV12 path
+through interleaved BGR changed some samples by about one uint8 level and was
+discarded. A manual split-and-normalize loop saved about 2.5% in one 1080p → 640
+trial and was also left out. Other platforms unmeasured.
 
 ## 2026-12-29: trim hot-path allocations in preprocessing, engines, C API and Python bindings
 

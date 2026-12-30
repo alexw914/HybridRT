@@ -20,6 +20,15 @@ struct ChannelNormalization {
   double pad = 0.0;
 };
 
+// For odd integer ratios the linear sample (d + 0.5) * step - 0.5 is exactly a source pixel center.
+constexpr auto linear_sample_step(core::Size from, core::Size to) -> core::Size {
+  if (from.width % to.width != 0 || from.height % to.height != 0) {
+    return {};
+  }
+  const core::Size step{from.width / to.width, from.height / to.height};
+  return step.width % 2 == 1 && step.height % 2 == 1 ? step : core::Size{};
+}
+
 inline auto is_rgb(core::ImageFormat format) -> bool {
   return format == core::ImageFormat::InterRgb || format == core::ImageFormat::PlanarRgb ||
          format == core::ImageFormat::InterRgba;

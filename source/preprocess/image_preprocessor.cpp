@@ -10,6 +10,7 @@
 #include <kitzoo/log/logger.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <opencv2/core/utility.hpp>
 
@@ -229,38 +230,48 @@ auto ImagePreprocessor::process(std::span<core::Image> dsts, std::span<const cor
   KZ_CHECK_RETURN(!srcs.empty() && dsts.size() == srcs.size() && (src_rects.empty() || src_rects.size() == srcs.size()),
                   std::nullopt, "ImagePreprocessor: got {} targets and {} source rects for {} sources", dsts.size(),
                   src_rects.size(), srcs.size());
-  // Staging keeps the formats, so the fused check holds before it.
-  const auto fuses_all = [&]() -> bool {
-    for (std::size_t i = 0; i < srcs.size(); ++i) {
-      if (!supports_fused(dsts[i], srcs[i], param))
-        return false;
+  const bool cpu_batch = srcs.size() > 1 && type() == ImagePreprocessorType::Cpu;
+  if (srcs.size() > 1 && !cpu_batch) {
+    const auto can_fuse = [&](const core::Image& dst, const core::Image& src) -> bool {
+      return supports_fused(dst, src, param);
+    };
+    if (std::ranges::equal(dsts, srcs, can_fuse)) {
+      return process_fused(dsts, srcs, src_rects, param, stream);
     }
+  }
+
+  Vector<ImageTransform> transforms(srcs.size());
+  auto run_sample = [&](ImagePreprocessor& processor, std::size_t i) -> bool {
+    const auto rect = src_rects.empty() ? core::Rect{} : src_rects.subspan(i).front();
+    const auto transform = processor.process(dsts.subspan(i).front(), srcs.subspan(i).front(), rect, param, stream);
+    if (!transform) {
+      return false;
+    }
+    transforms.at(i) = *transform;
     return true;
   };
-  if (type() != ImagePreprocessorType::Cpu && srcs.size() > 1 && fuses_all())
-    return process_fused(dsts, srcs, src_rects, param, stream);
-  Vector<std::optional<ImageTransform>> done(srcs.size());
-  auto run_sample = [&](ImagePreprocessor& processor, std::size_t i) -> void {
-    done[i] = processor.process(dsts[i], srcs[i], src_rects.empty() ? core::Rect{} : src_rects[i], param, stream);
-  };
-  if (type() == ImagePreprocessorType::Cpu && srcs.size() > 1) {
+  if (cpu_batch) {
     while (lanes_.size() + 1 < srcs.size())
       lanes_.push_back(create(ImagePreprocessorType::Cpu));
+    std::atomic<bool> failed{false};
     cv::parallel_for_(cv::Range(0, static_cast<int>(srcs.size())), [&](const cv::Range& range) -> void {
-      for (auto i = static_cast<std::size_t>(range.start); i < static_cast<std::size_t>(range.end); ++i)
-        run_sample(i == 0 ? *this : *lanes_[i - 1], i);
+      for (auto i = static_cast<std::size_t>(range.start); i < static_cast<std::size_t>(range.end); ++i) {
+        if (!run_sample(i == 0 ? *this : *lanes_.at(i - 1), i)) {
+          failed.store(true, std::memory_order_relaxed);
+          return;
+        }
+      }
     });
+    if (failed.load(std::memory_order_relaxed)) {
+      return std::nullopt;
+    }
   } else {
     // Device samples run in stream order and reuse one set of scratch images.
-    for (std::size_t i = 0; i < srcs.size(); ++i)
-      run_sample(*this, i);
-  }
-  Vector<ImageTransform> transforms;
-  transforms.reserve(srcs.size());
-  for (const auto& transform : done) {
-    if (!transform)
-      return std::nullopt;
-    transforms.push_back(*transform);
+    for (std::size_t i = 0; i < srcs.size(); ++i) {
+      if (!run_sample(*this, i)) {
+        return std::nullopt;
+      }
+    }
   }
   return transforms;
 }
@@ -325,14 +336,14 @@ auto ImagePreprocessor::process_fused(std::span<core::Image> dsts, std::span<con
   // Every sample is staged before any operator runs, so each needs its own staging images.
   batch_srcs_.resize(std::max(batch_srcs_.size(), srcs.size()));
   batch_dsts_.resize(std::max(batch_dsts_.size(), srcs.size()));
-  Vector<ImageTransform> transforms;
-  Vector<ImageTransform> locals;
+  Vector<ImageTransform> transforms, locals;
   Vector<const core::Image*> inputs;
   Vector<core::Image*> outputs;
   transforms.reserve(srcs.size());
   locals.reserve(srcs.size());
   inputs.reserve(srcs.size());
   outputs.reserve(srcs.size());
+  bool fuse = true;
   for (std::size_t i = 0; i < srcs.size(); ++i) {
     bool to_cpu = false;
     const auto rect = src_rects.empty() ? core::Rect{} : src_rects[i];
@@ -347,23 +358,16 @@ auto ImagePreprocessor::process_fused(std::span<core::Image> dsts, std::span<con
     locals.push_back(staged->local);
     inputs.push_back(staged->input);
     outputs.push_back(staged->output);
+    // Staging can change pitches and hence device support.
+    fuse = fuse && supports_fused(*staged->output, *staged->input, param);
   }
-  for (std::size_t i = 0; i < srcs.size(); ++i) {
-    if (!supports_fused(*outputs[i], *inputs[i], param)) {
-      // One staged sample fell outside the fused path; run each staged sample through run().
-      for (std::size_t j = 0; j < srcs.size(); ++j) {
-        if (!run(*outputs[j], *inputs[j], locals[j], param, stream))
-          return std::nullopt;
-        if (outputs[j] != &dsts[j] &&
-            !core::Buffer::copy(*dsts[j].buffer(), *outputs[j]->buffer(), core::CopyPolicy::DirectCopy, stream))
-          return std::nullopt;
-      }
-      return transforms;
-    }
-  }
-  if (!fused_batch(outputs, locals, inputs, param, stream))
+  if (fuse && !fused_batch(outputs, locals, inputs, param, stream)) {
     return std::nullopt;
+  }
   for (std::size_t i = 0; i < srcs.size(); ++i) {
+    if (!fuse && !run(*outputs.at(i), *inputs.at(i), locals.at(i), param, stream)) {
+      return std::nullopt;
+    }
     if (outputs[i] != &dsts[i] &&
         !core::Buffer::copy(*dsts[i].buffer(), *outputs[i]->buffer(), core::CopyPolicy::DirectCopy, stream))
       return std::nullopt;
@@ -399,7 +403,7 @@ auto ImagePreprocessor::stage(core::Image& dst, const core::Image& src, const co
     const core::Image* from = &src;
     std::optional<core::Image> region;
     const auto format = src.format();
-    if (src.memory()->memory_type() == core::MemoryType::Cpu &&
+    if (transform.src_roi != src.rect() && src.memory()->memory_type() == core::MemoryType::Cpu &&
         (format == core::ImageFormat::InterBgr || format == core::ImageFormat::InterRgb ||
          format == core::ImageFormat::InterRgba)) {
       constexpr int kMargin = 2;
@@ -421,7 +425,7 @@ auto ImagePreprocessor::stage(core::Image& dst, const core::Image& src, const co
     }
     const auto* input = scratch(src_slot, memory_type(), format, from->data_type(), from->size());
     if (input == nullptr ||
-        !core::Buffer::copy(*input->buffer(), *from->buffer(), core::CopyPolicy::AutoDstStride, stream)) {
+        !core::Buffer::copy(*input->buffer(), *from->buffer(), core::CopyPolicy::DirectCopy, stream)) {
       // Device memory can run out (e.g. a small shared CMA heap); the CPU then runs the whole call.
       to_cpu = true;
       return std::nullopt;
@@ -439,13 +443,18 @@ auto ImagePreprocessor::stage(core::Image& dst, const core::Image& src, const co
 
 auto ImagePreprocessor::scratch(UniquePtr<core::Image>& slot, core::MemoryType memory_type, core::ImageFormat format,
                                 core::DataType data_type, core::Size size) -> core::Image* {
-  if (slot == nullptr || slot->memory()->memory_type() != memory_type)
+  if (slot == nullptr || slot->memory()->memory_type() != memory_type) {
     slot = std::make_unique<core::Image>(memory_type, format, data_type, size);
-  else if (slot->format() == format && slot->size() == size && slot->data_type() == data_type)
-    return slot.get();
-  else if (!slot->reshape(format, size, data_type))
-    return nullptr;
-  return slot->valid() ? slot.get() : nullptr;
+    if (!slot->valid()) {
+      slot.reset();
+    }
+  } else if (slot->format() != format || slot->size() != size || slot->data_type() != data_type) {
+    // A failed device allocation may already have released the old storage.
+    if (!slot->reshape(format, size, data_type)) {
+      slot.reset();
+    }
+  }
+  return slot.get();
 }
 
 auto ImagePreprocessor::run(core::Image& dst, const core::Image& src, const ImageTransform& transform,
@@ -508,8 +517,9 @@ auto ImagePreprocessor::run(core::Image& dst, const core::Image& src, const Imag
     if (!src.memory()->have_cpu()) {
       auto* staged = scratch(host_src_, core::MemoryType::Cpu, src.format(), src.data_type(), src.size());
       if (staged == nullptr ||
-          !core::Buffer::copy(*staged->buffer(), *src.buffer(), core::CopyPolicy::AutoDstStride, stream))
+          !core::Buffer::copy(*staged->buffer(), *src.buffer(), core::CopyPolicy::DirectCopy, stream)) {
         return false;
+      }
       if (stream != nullptr)
         stream->synchronize();
       host_src = staged;

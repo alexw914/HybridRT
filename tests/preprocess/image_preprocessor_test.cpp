@@ -11,12 +11,15 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <future>
 #include <gtest/gtest.h>
+#include <numeric>
 #include <opencv2/core/utility.hpp>
+#include <opencv2/imgproc.hpp>
 
 namespace {
 
-class UnsupportedPreprocessor final : public hrt::preprocess::ImagePreprocessor {
+class UnsupportedPreprocessor : public hrt::preprocess::ImagePreprocessor {
 public:
   KZ_NODISCARD auto type() const -> hrt::preprocess::ImagePreprocessorType override {
     return hrt::preprocess::ImagePreprocessorType::Auto;
@@ -31,6 +34,24 @@ public:
   KZ_NODISCARD auto supports(hrt::preprocess::ImageOperation /*op*/, const hrt::core::Image& /*dst*/,
                              const hrt::core::Image& /*src*/) const -> bool override {
     return false;
+  }
+};
+
+// Force both staging copies on the host. A crop can lose the original row alignment and require CPU fallback.
+class StagingPreprocessor final : public UnsupportedPreprocessor {
+public:
+  KZ_NODISCARD auto accepts(hrt::core::MemoryType /*type*/) const -> bool override { return false; }
+
+  KZ_NODISCARD auto supports(hrt::preprocess::ImageOperation op, const hrt::core::Image& /*dst*/,
+                             const hrt::core::Image& src) const -> bool override {
+    return op == hrt::preprocess::ImageOperation::Fused && src.stride().at(1) % 16 == 0;
+  }
+
+protected:
+  auto fused(hrt::core::Image& dst, const hrt::preprocess::ImageTransform& transform, const hrt::core::Image& src,
+             const hrt::preprocess::ImagePreprocessorParam& param, hrt::core::Stream* stream) -> bool override {
+    return supports(hrt::preprocess::ImageOperation::Fused, dst, src) &&
+           cpu_resize(dst, transform.dst_roi, src, transform.src_roi, param.interpolation_mode, stream);
   }
 };
 
@@ -340,6 +361,95 @@ auto value_at(const hrt::core::Image& image, int c, int x, int y) -> float {
   return static_cast<float>(*reinterpret_cast<const std::uint8_t*>(base + offset));
 }
 
+TEST(ImagePreprocessorTest, MatchesOpenCvForOddEvenAndFractionalCrops) {
+  using namespace hrt::core;
+  using namespace hrt::preprocess;
+  auto src = uniform_bgr(20, 18, {}, 64);
+  cv::Mat frame(18, 20, CV_8UC3, src.pixels.data(), 64);
+  cv::RNG(42).fill(frame, cv::RNG::UNIFORM, 0, 256);
+  auto cpu = ImagePreprocessor::create(ImagePreprocessorType::Cpu);
+  Image dst(MemoryType::Cpu, ImageFormat::PlanarRgb, DataType::Float32, {5, 3}, {288, 96, 32});
+  ImagePreprocessorParam param;
+  for (const auto size : {Size{15, 9}, Size{15, 15}, Size{15, 12}, Size{14, 9}, Size{5, 3}}) {
+    const Rect crop{3, 1, size.width, size.height};
+    for (const auto& [mode, method] : {hrt::Pair{InterpolationMode::Linear, cv::INTER_LINEAR},
+                                       hrt::Pair{InterpolationMode::Nearest, cv::INTER_NEAREST},
+                                       hrt::Pair{InterpolationMode::Cubic, cv::INTER_CUBIC}}) {
+      param.interpolation_mode = mode;
+      const auto transform = cpu->process(dst, src.image, crop, param);
+      if (!transform) {
+        FAIL() << "Preprocessing failed";
+      }
+      EXPECT_EQ(transform->src_roi, crop);
+      EXPECT_EQ(transform->dst_roi, dst.rect());
+      cv::Mat reference;
+      cv::resize(frame(cv::Rect(crop.x, crop.y, crop.width, crop.height)), reference, {5, 3}, 0, 0, method);
+      for (int y = 0; y < 3; ++y) {
+        for (int x = 0; x < 5; ++x) {
+          const auto pixel = reference.at<cv::Vec3b>(y, x);
+          EXPECT_EQ(planar_at(dst, 0, x, y), pixel(2));
+          EXPECT_EQ(planar_at(dst, 1, x, y), pixel(1));
+          EXPECT_EQ(planar_at(dst, 2, x, y), pixel(0));
+        }
+      }
+    }
+  }
+}
+
+TEST(ImagePreprocessorTest, ConvertsPaddedBytePlanesAndSwapsEqualSizeCrops) {
+  using namespace hrt::core;
+  using namespace hrt::preprocess;
+  auto src = uniform_bgr(9, 5, {}, 32);
+  std::iota(src.pixels.begin(), src.pixels.end(), 0);
+  auto cpu = ImagePreprocessor::create(ImagePreprocessorType::Cpu);
+  const Rect crop{2, 1, 5, 3};
+  for (const auto format : {ImageFormat::PlanarRgb, ImageFormat::PlanarBgr, ImageFormat::InterRgb}) {
+    const bool planar = format != ImageFormat::InterRgb;
+    const Stride stride = planar ? Stride{96, 32, 8} : Stride{60, 20, 3};
+    Image converted(MemoryType::Cpu, format, DataType::Uint8, crop.size(), stride);
+    std::memset(converted.memory()->mutable_cpu(), 255, converted.buffer()->bytes());
+    ImagePreprocessorParam param;
+    param.dst_image_format = format;
+    ASSERT_TRUE(cpu->process(converted, src.image, crop, param));
+    const auto* bytes = static_cast<const std::uint8_t*>(converted.memory()->cpu());
+    Image back(MemoryType::Cpu, ImageFormat::InterBgr, DataType::Uint8, crop.size(), {60, 20, 3});
+    param.dst_image_format = ImageFormat::InterBgr;
+    ASSERT_TRUE(cpu->process(back, converted, {}, param));
+    for (int y = 0; y < crop.height; ++y) {
+      EXPECT_EQ(bytes[planar ? (y * 8) + 5 : (y * 20) + 15], 255);
+      for (int x = 0; x < crop.width; ++x) {
+        for (int c = 0; c < 3; ++c) {
+          const auto value = value_at(src.image, c, x + crop.x, y + crop.y);
+          EXPECT_EQ(value_at(converted, format == ImageFormat::PlanarBgr ? c : 2 - c, x, y), value);
+          EXPECT_EQ(value_at(back, c, x, y), value);
+        }
+      }
+    }
+  }
+}
+
+TEST(ImagePreprocessorTest, NormalizesZeroMeanInterleavedOutputWithFullOrRoiPadding) {
+  using namespace hrt::core;
+  using namespace hrt::preprocess;
+  const auto src = uniform_bgr(4, 2, {7, 11, 19}, 16);
+  Image dst(MemoryType::Cpu, ImageFormat::InterRgb, DataType::Float32, {4, 4}, {256, 64, 12});
+  auto cpu = ImagePreprocessor::create(ImagePreprocessorType::Cpu);
+  ImagePreprocessorParam param;
+  param.dst_image_format = ImageFormat::InterRgb;
+  param.resize_type = ResizeType::LetterBox;
+  param.pad_value = {13, 17, 23};
+  param.std = {255, 3, 4};
+  for (const auto mode : {NormalizeType::Full, NormalizeType::Roi}) {
+    param.normalize_type = mode;
+    ASSERT_TRUE(cpu->process(dst, src.image, {}, param));
+    EXPECT_FLOAT_EQ(value_at(dst, 0, 1, 1), 19.0F / 255);
+    EXPECT_FLOAT_EQ(value_at(dst, 1, 1, 1), 11.0F / 3);
+    EXPECT_FLOAT_EQ(value_at(dst, 2, 1, 1), 7.0F / 4);
+    EXPECT_FLOAT_EQ(value_at(dst, 0, 1, 0), mode == NormalizeType::Full ? 13.0F / 255 : 13.0F);
+    EXPECT_FLOAT_EQ(value_at(dst, 2, 1, 3), mode == NormalizeType::Full ? 23.0F / 4 : 23.0F);
+  }
+}
+
 // A CUDA batch runs as one launch per 16 samples and must match single calls, whatever mix of sources it holds.
 TEST(ImagePreprocessorTest, CudaBatchMatchesSingleCalls) {
   using namespace hrt::core;
@@ -549,6 +659,42 @@ TEST(ImagePreprocessorTest, ProcessesABatchLikeSingleCalls) {
   outside[2] = {10, 10, 20, 20};
   EXPECT_FALSE(processor->process(batched, srcs, outside, param));
   cv::setNumThreads(threads);
+}
+
+TEST(ImagePreprocessorTest, CopiesStagedBatchesBackAfterFusionOrFallback) {
+  using namespace hrt::core;
+  using namespace hrt::preprocess;
+  auto first = uniform_bgr(16, 8, {}, 64);
+  std::iota(first.pixels.begin(), first.pixels.end(), 0);
+  const auto second = uniform_bgr(16, 8, {10, 20, 30}, 64);
+  const hrt::Array<Image, 2> srcs{first.image, second.image};
+  hrt::Array<Image, 2> dsts{Image(MemoryType::Cpu, ImageFormat::InterRgb, DataType::Uint8, {5, 3}, {60, 20, 3}),
+                            Image(MemoryType::Cpu, ImageFormat::InterRgb, DataType::Uint8, {5, 3}, {60, 20, 3})};
+  Image reference(MemoryType::Cpu, ImageFormat::InterRgb, DataType::Uint8, {5, 3});
+  auto cpu = ImagePreprocessor::create(ImagePreprocessorType::Cpu);
+  StagingPreprocessor processor;
+  ImagePreprocessorParam param;
+  param.dst_image_format = ImageFormat::InterRgb;
+  for (const auto crop : {Rect{}, Rect{4, 3, 5, 3}, Rect{3, 1, 7, 6}, Rect{}}) {
+    const hrt::Array<Rect, 2> rects{crop, Rect{}};
+    const auto transforms = processor.process(dsts, srcs, rects, param);
+    if (!transforms) {
+      FAIL() << "Preprocessing failed";
+    }
+    for (std::size_t i = 0; i < srcs.size(); ++i) {
+      const auto expected = cpu->process(reference, srcs.at(i), rects.at(i), param);
+      if (!expected) {
+        FAIL() << "Preprocessing failed";
+      }
+      EXPECT_EQ(transforms->at(i).src_roi, expected->src_roi);
+      EXPECT_EQ(transforms->at(i).dst_roi, expected->dst_roi);
+      const auto* actual = static_cast<const std::byte*>(dsts.at(i).memory()->cpu());
+      const auto* wanted = static_cast<const std::byte*>(reference.memory()->cpu());
+      for (std::size_t y = 0; y < 3; ++y) {
+        EXPECT_EQ(std::memcmp(actual + (y * 20), wanted + (y * 15), 15), 0);
+      }
+    }
+  }
 }
 
 TEST(ImagePreprocessorTest, CudaConvertsGrayInputs) {
@@ -1006,6 +1152,100 @@ TEST(ImagePreprocessorTest, DvppMatchesCpuForCropsAndResizes) {
 }
 
 #ifdef __APPLE__
+TEST(ImagePreprocessorTest, MetalSamplesOddIntegerCropsAtPixelCenters) {
+  using namespace hrt::core;
+  using namespace hrt::preprocess;
+  auto metal = ImagePreprocessor::create(ImagePreprocessorType::Metal);
+  if (!metal) {
+    GTEST_SKIP() << "Metal GPU unavailable";
+  }
+  auto src = uniform_bgr(32, 20, {}, 112);
+  cv::Mat frame(20, 32, CV_8UC3, src.pixels.data(), 112);
+  cv::RNG(61).fill(frame, cv::RNG::UNIFORM, 0, 256);
+  Image dst(MemoryType::Cpu, ImageFormat::PlanarRgb, DataType::Float32, {5, 3}, {288, 96, 32});
+  const ImagePreprocessorParam param;
+  for (const auto step : {Size{3, 3}, Size{5, 3}, Size{1, 5}, Size{3, 1}}) {
+    const Rect crop{3, 1, 5 * step.width, 3 * step.height};
+    ASSERT_TRUE(metal->process(dst, src.image, crop, param));
+    for (int y = 0; y < 3; ++y) {
+      for (int x = 0; x < 5; ++x) {
+        const int sx = crop.x + (x * step.width) + (step.width / 2);
+        const int sy = crop.y + (y * step.height) + (step.height / 2);
+        for (int c = 0; c < 3; ++c) {
+          EXPECT_EQ(planar_at(dst, c, x, y), value_at(src.image, 2 - c, sx, sy));
+        }
+      }
+    }
+  }
+}
+
+TEST(ImagePreprocessorTest, MetalReadsUpdatedPixelsAfterResizingSharedStorage) {
+  using namespace hrt::core;
+  using namespace hrt::preprocess;
+  auto metal = ImagePreprocessor::create(ImagePreprocessorType::Metal);
+  if (!metal) {
+    GTEST_SKIP() << "Metal GPU unavailable";
+  }
+  const Size size{128, 64};
+  Image storage(MemoryType::Cpu, ImageFormat::InterBgr, DataType::Uint8, size);
+  const Image view(storage.memory()->ref(), storage.format(), storage.data_type(), size);
+  Image dst(MemoryType::Cpu, ImageFormat::InterRgb, DataType::Uint8, size);
+  ImagePreprocessorParam param;
+  param.dst_image_format = dst.format();
+  auto cpu = ImagePreprocessor::create(ImagePreprocessorType::Cpu);
+  Image expected(MemoryType::Cpu, dst.format(), dst.data_type(), size);
+  cv::RNG random(73);
+  for (const auto current : {size, size, Size{512, 256}, size, Size{256, 128}}) {
+    ASSERT_TRUE(storage.reshape(current));
+    ASSERT_TRUE(storage.memory()->shrink_to_fit());
+    ASSERT_TRUE(dst.reshape(current));
+    ASSERT_TRUE(dst.memory()->shrink_to_fit());
+    cv::Mat pixels(size.height, size.width, CV_8UC3, storage.memory()->mutable_cpu());
+    random.fill(pixels, cv::RNG::UNIFORM, 0, 256);
+    ASSERT_TRUE(cpu->process(expected, view, {}, param));
+    ASSERT_TRUE(dst.reshape(size));
+    ASSERT_TRUE(metal->process(dst, view, {}, param));
+    EXPECT_EQ(std::memcmp(expected.memory()->cpu(), dst.memory()->cpu(), expected.buffer()->bytes()), 0);
+  }
+}
+
+TEST(ImagePreprocessorTest, MetalSharesInputAcrossConcurrentCrops) {
+  using namespace hrt::core;
+  using namespace hrt::preprocess;
+  auto first = ImagePreprocessor::create(ImagePreprocessorType::Metal);
+  auto second = ImagePreprocessor::create(ImagePreprocessorType::Metal);
+  if (!first || !second) {
+    GTEST_SKIP() << "Metal GPU unavailable";
+  }
+  auto src = uniform_bgr(320, 240, {}, 1024);
+  cv::Mat frame(240, 320, CV_8UC3, src.pixels.data(), 1024);
+  cv::RNG(29).fill(frame, cv::RNG::UNIFORM, 0, 256);
+  const auto run = [&](ImagePreprocessor& processor, int start) -> bool {
+    const Size size{60, 32};
+    Image dst(MemoryType::Cpu, ImageFormat::InterBgr, DataType::Uint8, size);
+    ImagePreprocessorParam param;
+    param.dst_image_format = dst.format();
+    for (int i = 0; i < 24; ++i) {
+      const Rect crop{3 + i, (start + (i * 64)) % 192, size.width, size.height};
+      if (!processor.process(dst, src.image, crop, param)) {
+        return false;
+      }
+      const auto* output = static_cast<const std::byte*>(dst.memory()->cpu());
+      const auto row = dst.stride().at(1);
+      for (int y = 0; y < size.height; ++y) {
+        const auto* input = frame.ptr(crop.y + y, crop.x);
+        if (std::memcmp(input, output + (row * static_cast<std::size_t>(y)), row) != 0) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+  auto worker = std::async(std::launch::async, [&]() -> bool { return run(*first, 1); });
+  EXPECT_TRUE(run(*second, 97));
+  EXPECT_TRUE(worker.get());
+}
+
 TEST(ImagePreprocessorTest, MetalConvertsGrayInputs) {
   using namespace hrt::core;
   using namespace hrt::preprocess;

@@ -12,11 +12,23 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
+#include <mutex>
 
 #include "include/backend/metal/kernels/image_kernel.hpp"
+#include "include/memory/base_pointer.hpp"
+#include "include/memory/cpu_memory.hpp"
 #include "include/preprocess/common.hpp"
+
+namespace hrt::backend {
+
+struct MetalBuffer {
+  id<MTLBuffer> handle = nil;
+};
+
+} // namespace hrt::backend
 
 namespace hrt::preprocess {
 
@@ -26,23 +38,52 @@ struct Params {
   std::uint32_t sw, sh, dw, dh, rw, rh, left, top;
   std::uint32_t src_row, dst_row, dst_plane;
   std::uint32_t swap, interpolation, normalization, source, origin_x, origin_y, chroma, float_output;
+  std::uint32_t step_x, step_y;
   Array<float, 3> fill, mean, scale;
 };
 
 // Views host memory without copying. Metal needs page-aligned bounds, so the buffer spans the enclosing pages and
 // `offset` locates `data`; the kernel only touches the `bytes` that follow it.
-auto wrap_host(id<MTLDevice> device, const void* data, std::size_t bytes, NSUInteger& offset) -> id<MTLBuffer> {
+auto wrap_host(id<MTLDevice> device, const core::Memory& owner, const void* data, std::size_t bytes, NSUInteger& offset)
+    -> id<MTLBuffer> {
   const auto page = static_cast<std::uintptr_t>(NSPageSize());
-  const auto address = reinterpret_cast<std::uintptr_t>(data);
+  const auto address = std::bit_cast<std::uintptr_t>(data);
   const auto base = address & ~(page - 1);
   offset = address - base;
   const auto length = (offset + bytes + page - 1) & ~(page - 1);
-  if (length > [device maxBufferLength])
+  if (length > [device maxBufferLength]) {
     return nil;
-  return [device newBufferWithBytesNoCopy:reinterpret_cast<void*>(base)
-                                   length:length
-                                  options:MTLResourceStorageModeShared
-                              deallocator:nil];
+  }
+  const auto create = [&]() -> id<MTLBuffer> {
+    return [device newBufferWithBytesNoCopy:std::bit_cast<void*>(base)
+                                     length:length
+                                    options:MTLResourceStorageModeShared
+                                deallocator:nil];
+  };
+  const auto* cpu = dynamic_cast<const memory::CpuMemory*>(&owner);
+  if (cpu == nullptr) {
+    return create();
+  }
+  // Cache one mapping per allocation. The same address can refer to different pages after a resize or rewrap.
+  auto& mapping = cpu->metal_mapping();
+  // Another queue may be mapping a different crop. It is safe to create a transient view without waiting.
+  const std::unique_lock lock(mapping.mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    return create();
+  }
+  if (!mapping.buffer) {
+    mapping.buffer = std::make_shared<backend::MetalBuffer>();
+  }
+  auto& buffer = mapping.buffer->handle;
+  if (buffer != nil && [buffer device] == device) {
+    const auto start = std::bit_cast<std::uintptr_t>([buffer contents]);
+    if (address >= start && address - start + bytes <= [buffer length]) {
+      offset = address - start;
+      return buffer;
+    }
+  }
+  buffer = create();
+  return buffer;
 }
 
 } // namespace
@@ -123,11 +164,7 @@ auto MetalImagePreprocessor::fused_batch(std::span<core::Image* const> dsts, std
     id<MTLCommandBuffer> command = [state_->queue commandBuffer];
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
     KZ_CHECK_RETURN(command != nil && encoder != nil, false, "metal: command allocation failed");
-    bool ended = false;
-    KZ_SCOPE_EXIT {
-      if (!ended)
-        [encoder endEncoding];
-    };
+    kitzoo::core::ScopeGuard end_encoding([&]() noexcept -> void { [encoder endEncoding]; });
     [encoder setComputePipelineState:state_->pipeline];
     for (std::size_t i = 0; i < dsts.size(); ++i) {
       auto& dst = *dsts[i];
@@ -161,10 +198,9 @@ auto MetalImagePreprocessor::fused_batch(std::span<core::Image* const> dsts, std
                                      static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()));
       KZ_CHECK_RETURN(src_extent <= capacity && dst_extent <= capacity, false,
                       "metal: image exceeds device buffer or kernel indexing limits");
-      NSUInteger src_offset = 0;
-      NSUInteger dst_offset = 0;
-      id<MTLBuffer> src_buffer = wrap_host(state_->device, src_origin, src_extent, src_offset);
-      id<MTLBuffer> dst_buffer = wrap_host(state_->device, output, dst_extent, dst_offset);
+      NSUInteger src_offset = 0, dst_offset = 0;
+      const auto src_buffer = wrap_host(state_->device, *src.memory(), src_origin, src_extent, src_offset);
+      const auto dst_buffer = wrap_host(state_->device, *dst.memory(), output, dst_extent, dst_offset);
       KZ_CHECK_RETURN(src_buffer != nil && dst_buffer != nil, false, "metal: cannot wrap host image memory");
       Params params{};
       params.src_row = static_cast<std::uint32_t>(src_stride);
@@ -187,6 +223,11 @@ auto MetalImagePreprocessor::fused_batch(std::span<core::Image* const> dsts, std
       params.interpolation = param.interpolation_mode == InterpolationMode::Nearest ? 1U
                              : param.interpolation_mode == InterpolationMode::Cubic ? 2U
                                                                                     : 0U;
+      if (param.interpolation_mode == InterpolationMode::Linear) {
+        const auto step = linear_sample_step(from.size(), to.size());
+        params.step_x = static_cast<std::uint32_t>(step.width);
+        params.step_y = static_cast<std::uint32_t>(step.height);
+      }
       params.normalization = param.normalize_type == NormalizeType::Full  ? 1U
                              : param.normalize_type == NormalizeType::Roi ? 2U
                                                                           : 0U;
@@ -202,7 +243,7 @@ auto MetalImagePreprocessor::fused_batch(std::span<core::Image* const> dsts, std
       [encoder dispatchThreads:MTLSizeMake(params.dw, params.dh, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
     }
     [encoder endEncoding];
-    ended = true;
+    end_encoding.dismiss();
     [command commit];
     // The wrapped host images must not be released or reused before the GPU is done with them.
     [command waitUntilCompleted];

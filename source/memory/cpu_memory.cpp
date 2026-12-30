@@ -40,9 +40,18 @@ auto CpuMemory::ref() -> SharedPtr<core::Memory> {
   return std::make_shared<CpuMemory>(*this);
 }
 
+#ifdef __APPLE__
+auto CpuMemory::metal_mapping() const -> MetalMapping& {
+  return pointer_->metal_;
+}
+#endif
+
 // The old block is freed first: contents are undefined after reallocation, so this neither copies them nor
 // overallocates as ByteBuffer's geometric growth would.
 auto CpuMemory::reallocate(std::size_t size) -> bool {
+#ifdef __APPLE__
+  pointer_->metal_.buffer.reset();
+#endif
   pointer_->host_storage_.reset();
   pointer_->host_storage_.resize(size);
   pointer_->cpu_ = pointer_->host_storage_.data();

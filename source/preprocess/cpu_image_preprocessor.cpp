@@ -71,14 +71,15 @@ auto cv_rect(const core::Rect& rect) -> cv::Rect {
   return {rect.x, rect.y, rect.width, rect.height};
 }
 
-auto interpolation(InterpolationMode mode) -> int {
-  switch (mode) {
-  case InterpolationMode::Nearest:
+auto interpolation(InterpolationMode mode, const core::Image& src, core::Size from, core::Size to) -> int {
+  if (mode == InterpolationMode::Nearest) {
     return cv::INTER_NEAREST;
-  case InterpolationMode::Cubic:
+  }
+  if (mode == InterpolationMode::Cubic) {
     return cv::INTER_CUBIC;
-  case InterpolationMode::Linear:
-    break;
+  }
+  if (src.data_type() == core::DataType::Uint8 && !linear_sample_step(from, to).empty()) {
+    return cv::INTER_NEAREST_EXACT;
   }
   return cv::INTER_LINEAR;
 }
@@ -105,6 +106,10 @@ auto plane(const core::Image& image, std::byte* base, int index) -> cv::Mat {
   const auto& stride = image.stride();
   return {image.size().height, image.size().width, CV_MAKETYPE(opencv_depth(image.data_type()), 1),
           base + static_cast<std::size_t>(index) * stride[1], stride[2]};
+}
+
+auto ordered_planes(const core::Image& image, std::byte* base, bool swap) -> Array<cv::Mat, 3> {
+  return {plane(image, base, swap ? 2 : 0), plane(image, base, 1), plane(image, base, swap ? 0 : 2)};
 }
 
 auto yuv_to_bgr_code(core::ImageFormat format) -> int {
@@ -216,9 +221,8 @@ auto CpuImagePreprocessor::resize(core::Image& dst, const core::Rect& dst_roi, c
   auto* src_base = host(src, stream);
   if (dst_base == nullptr || src_base == nullptr || dst_roi.empty() || src_roi.empty())
     return false;
-  const auto to = cv_rect(dst_roi);
-  const auto from = cv_rect(src_roi);
-  const auto method = interpolation(mode);
+  const auto to = cv_rect(dst_roi), from = cv_rect(src_roi);
+  const auto method = interpolation(mode, src, src_roi.size(), dst_roi.size());
   const auto swap = is_rgb(dst.format()) != is_rgb(src.format());
   switch (image_layout(dst.format())) {
   case Layout::Planar3:
@@ -234,10 +238,15 @@ auto CpuImagePreprocessor::resize(core::Image& dst, const core::Rect& dst_roi, c
   }
   case Layout::Inter3:
   case Layout::Inter4: {
+    const auto input = inter(src, src_base)(from);
     cv::Mat out = inter(dst, dst_base)(to);
-    cv::resize(inter(src, src_base)(from), out, out.size(), 0, 0, method);
+    if (swap && from.size() == to.size()) {
+      cv::cvtColor(input, out, cv::COLOR_BGR2RGB);
+      return true;
+    }
+    cv::resize(input, out, out.size(), 0, 0, method);
     if (swap)
-      cv::cvtColor(out, out, out.channels() == 4 ? cv::COLOR_BGRA2RGBA : cv::COLOR_BGR2RGB);
+      cv::cvtColor(out, out, cv::COLOR_BGR2RGB);
     return true;
   }
   default:
@@ -277,10 +286,12 @@ auto CpuImagePreprocessor::convert(core::Image& dst, const core::Image& src, cor
         plane(src, src_base, i).convertTo(plane(dst, dst_base, swap ? 2 - i : i), depth);
       return true;
     }
-    const Array<cv::Mat, 3> ordered{plane(src, src_base, swap ? 2 : 0), plane(src, src_base, 1),
-                                    plane(src, src_base, swap ? 0 : 2)};
-    cv::merge(ordered.data(), ordered.size(), bgr_);
-    bgr_.convertTo(inter(dst, dst_base), depth);
+    const auto ordered = ordered_planes(src, src_base, swap);
+    auto output = inter(dst, dst_base);
+    cv::merge(ordered.data(), ordered.size(), depth == CV_8U ? output : bgr_);
+    if (depth != CV_8U) {
+      bgr_.convertTo(output, depth);
+    }
     return true;
   }
 
@@ -311,6 +322,11 @@ auto CpuImagePreprocessor::convert(core::Image& dst, const core::Image& src, cor
     color.convertTo(inter(dst, dst_base), depth);
     return true;
   }
+  if (depth == CV_8U) {
+    auto outputs = ordered_planes(dst, dst_base, swap);
+    cv::split(color, outputs.data());
+    return true;
+  }
   cv::split(color, planes_.data());
   for (int i = 0; i < 3; ++i)
     planes_[static_cast<std::size_t>(swap ? 2 - i : i)].convertTo(plane(dst, dst_base, i), depth);
@@ -320,14 +336,20 @@ auto CpuImagePreprocessor::convert(core::Image& dst, const core::Image& src, cor
 auto CpuImagePreprocessor::convert_normalize(core::Image& dst, const core::Image& src, const core::Rect& roi,
                                              const Array<float, 3>& mean, const Array<float, 3>& stddev,
                                              core::Stream* stream) -> bool {
+  const bool interleaved = dst.format() == src.format() && roi == dst.rect() && mean == Array<float, 3>{};
   if (image_layout(src.format()) != Layout::Inter3 || src.data_type() != core::DataType::Uint8 ||
-      image_layout(dst.format()) != Layout::Planar3 || dst.data_type() != core::DataType::Float32)
+      (!interleaved && image_layout(dst.format()) != Layout::Planar3) || dst.data_type() != core::DataType::Float32) {
     return convert(dst, src, stream) && normalize(dst, roi, mean, stddev, stream);
+  }
 
   auto* dst_base = mutable_host(dst, stream);
   auto* src_base = host(src, stream);
   if (dst_base == nullptr || src_base == nullptr)
     return false;
+  if (interleaved) {
+    cv::multiply(inter(src, src_base), inverse(stddev), inter(dst, dst_base), 1.0, CV_32F);
+    return true;
+  }
   cv::split(inter(src, src_base), planes_.data());
   const auto swap = is_rgb(src.format()) != is_rgb(dst.format());
   const auto whole = cv_rect(dst.rect());
@@ -356,11 +378,14 @@ auto CpuImagePreprocessor::fused(core::Image& dst, const ImageTransform& transfo
   const auto& roi = transform.dst_roi;
   if (dst_base == nullptr || src_base == nullptr || roi.empty() || transform.src_roi.empty())
     return false;
-  // Same results as filling, resizing into the region and converting the whole input, without touching the padding
-  // twice: cv::resize depends only on the source region and the region size.
-  auto pixels = area(region_, CV_8UC3, roi.size());
-  cv::resize(inter(src, src_base)(cv_rect(transform.src_roi)), pixels, pixels.size(), 0, 0,
-             interpolation(param.interpolation_mode));
+  // Split the source ROI directly when it already fits. Padding is written only in the final float planes.
+  auto pixels = inter(src, src_base)(cv_rect(transform.src_roi));
+  if (transform.src_roi.size() != roi.size()) {
+    auto resized = area(region_, CV_8UC3, roi.size());
+    const auto method = interpolation(param.interpolation_mode, src, transform.src_roi.size(), roi.size());
+    cv::resize(pixels, resized, resized.size(), 0, 0, method);
+    pixels = resized;
+  }
   Array<cv::Mat, 3> planes;
   for (std::size_t i = 0; i < planes.size(); ++i)
     planes[i] = area(region_planes_[i], CV_8UC1, roi.size());

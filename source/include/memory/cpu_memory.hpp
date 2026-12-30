@@ -11,12 +11,20 @@
 
 namespace hrt::memory {
 
+#ifdef __APPLE__
+struct MetalMapping;
+#endif
+
 class CpuMemory final : public core::Memory {
 public:
   CpuMemory();
   CpuMemory(void* data, std::size_t size, const core::Shape& shape, const core::Stride& stride);
 
   auto ref() -> SharedPtr<core::Memory> override;
+
+#ifdef __APPLE__
+  KZ_NODISCARD auto metal_mapping() const -> MetalMapping&;
+#endif
 
 protected:
   auto reallocate(std::size_t size) -> bool override;

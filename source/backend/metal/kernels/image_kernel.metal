@@ -10,6 +10,7 @@ struct Params {
   uint sw, sh, dw, dh, rw, rh, left, top;
   uint src_row, dst_row, dst_plane;
   uint swap, interpolation, normalization, source, origin_x, origin_y, chroma, float_output;
+  uint step_x, step_y;
   float fill[3], mean[3], scale[3];
 };
 float3 fetch(device const uchar* src, constant Params& p, uint x, uint y) {
@@ -49,7 +50,11 @@ kernel void preprocess(device const uchar* src [[buffer(0)]], device uchar* dst 
                       xy.y >= p.top && xy.y < p.top + p.rh;
   float3 value = float3(p.fill[0], p.fill[1], p.fill[2]);
   if (inside) {
-    if (p.interpolation == 1) {
+    if (p.step_x != 0) {
+      const uint x = (xy.x - p.left) * p.step_x + p.step_x / 2;
+      const uint y = (xy.y - p.top) * p.step_y + p.step_y / 2;
+      value = fetch(src, p, x, y);
+    } else if (p.interpolation == 1) {
       const uint x = uint(ulong(xy.x - p.left) * p.sw / p.rw);
       const uint y = uint(ulong(xy.y - p.top) * p.sh / p.rh);
       value = fetch(src, p, min(x, p.sw - 1), min(y, p.sh - 1));
