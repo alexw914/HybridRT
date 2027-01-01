@@ -23,8 +23,8 @@ namespace hrt::postprocess {
 
 namespace {
 
-auto rotated_iou(const core::RotatedRect& a, const core::RotatedRect& b) -> float {
-  Vector<cv::Point2f> polygon;
+auto rotated_iou(const core::RotatedRect& a, const core::RotatedRect& b, Vector<cv::Point2f>& polygon) -> float {
+  polygon.clear();
   const cv::RotatedRect lhs({a.center.x, a.center.y}, {a.size.width, a.size.height}, a.angle);
   const cv::RotatedRect rhs({b.center.x, b.center.y}, {b.size.width, b.size.height}, b.angle);
   const auto kind = cv::rotatedRectangleIntersection(lhs, rhs, polygon);
@@ -38,26 +38,40 @@ auto rotated_iou(const core::RotatedRect& a, const core::RotatedRect& b) -> floa
 auto nms(DetectResult& boxes, float iou_threshold) -> void {
   if (boxes.size() <= 1)
     return;
-  Vector<core::Rect2f> rects;
-  Vector<float> scores;
-  for (const auto& box : boxes) {
-    rects.push_back(box.rect);
-    scores.push_back(box.score);
+  std::sort(boxes.begin(), boxes.end(),
+            [](const ObjectBox& a, const ObjectBox& b) -> bool { return a.score > b.score; });
+  std::size_t kept = 0;
+  for (std::size_t i = 0; i < boxes.size(); ++i) {
+    const auto& rect = boxes[i].rect;
+    bool overlaps = false;
+    for (std::size_t j = 0; j < kept; ++j) {
+      if (core::iou(rect, boxes[j].rect) >= iou_threshold) {
+        overlaps = true;
+        break;
+      }
+    }
+    if (!overlaps) {
+      if (kept != i)
+        boxes[kept] = boxes[i];
+      ++kept;
+    }
   }
-  DetectResult kept;
-  for (auto index : nms_indices(rects, scores, iou_threshold))
-    kept.push_back(boxes[index]);
-  boxes = std::move(kept);
+  boxes.resize(kept);
 }
 
 } // namespace
 
 auto nms_indices(const Vector<core::Rect2f>& rects, const Vector<float>& scores, float iou_threshold)
     -> Vector<std::size_t> {
+  if (rects.empty())
+    return {};
+  if (rects.size() == 1)
+    return {0};
   Vector<std::size_t> order(rects.size());
   std::iota(order.begin(), order.end(), std::size_t{0});
   std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) -> bool { return scores[a] > scores[b]; });
   Vector<std::size_t> kept;
+  kept.reserve(rects.size());
   for (auto index : order) {
     const auto& rect = rects[index];
     const auto overlaps = std::any_of(kept.begin(), kept.end(), [&](std::size_t other) -> bool {
@@ -74,15 +88,25 @@ auto nms_rotated(RotatedResult& boxes, float iou_threshold) -> void {
     return;
   std::sort(boxes.begin(), boxes.end(),
             [](const RotatedBox& a, const RotatedBox& b) -> bool { return a.score > b.score; });
-  RotatedResult kept;
-  for (const auto& box : boxes) {
-    const auto overlaps = std::any_of(kept.begin(), kept.end(), [&](const RotatedBox& other) -> bool {
-      return rotated_iou(box.rect, other.rect) >= iou_threshold;
-    });
-    if (!overlaps)
-      kept.push_back(box);
+  Vector<cv::Point2f> polygon;
+  polygon.reserve(8);
+  std::size_t kept = 0;
+  for (std::size_t i = 0; i < boxes.size(); ++i) {
+    const auto& rect = boxes[i].rect;
+    bool overlaps = false;
+    for (std::size_t j = 0; j < kept; ++j) {
+      if (rotated_iou(rect, boxes[j].rect, polygon) >= iou_threshold) {
+        overlaps = true;
+        break;
+      }
+    }
+    if (!overlaps) {
+      if (kept != i)
+        boxes[kept] = boxes[i];
+      ++kept;
+    }
   }
-  boxes = std::move(kept);
+  boxes.resize(kept);
 }
 
 auto nms_reverse(DetectResultMap& result, const Vector<float>& iou_threshold,

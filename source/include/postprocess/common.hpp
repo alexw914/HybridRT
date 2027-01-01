@@ -90,6 +90,8 @@ public:
 
   KZ_NODISCARD auto col_step() const -> std::size_t { return col_step_; }
 
+  KZ_NODISCARD auto channel_step() const -> std::size_t { return channel_step_; }
+
   // The int8 integer of an int8 grid.
   KZ_NODISCARD auto quantized(std::int64_t y, std::int64_t x, std::size_t channel) const -> std::int8_t {
     return static_cast<const std::int8_t*>(data_)[offset(y, x, channel)];

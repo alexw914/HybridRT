@@ -268,9 +268,11 @@ auto scan_max_cells(const HeadGridView& grid, std::size_t first, std::size_t cou
     }
     return;
   }
-  best.assign(static_cast<std::size_t>(rows * cols), std::numeric_limits<T>::lowest());
   if (grid.col_step() == 1) {
-    for (std::size_t c = first; c < first + count; ++c) {
+    best.resize(static_cast<std::size_t>(rows * cols));
+    for (std::int64_t y = 0; y < rows; ++y)
+      std::memcpy(best.data() + y * cols, grid.row<T>(y, first), static_cast<std::size_t>(cols) * sizeof(T));
+    for (std::size_t c = first + 1; c < first + count; ++c) {
       for (std::int64_t y = 0; y < rows; ++y) {
         const auto* in = grid.row<T>(y, c);
         auto* out = best.data() + y * cols;
@@ -278,20 +280,29 @@ auto scan_max_cells(const HeadGridView& grid, std::size_t first, std::size_t cou
           out[x] = std::max(out[x], in[x]);
       }
     }
-  } else {
-    const auto step = grid.col_step();
-    for (std::int64_t y = 0; y < rows; ++y) {
-      for (std::int64_t x = 0; x < cols; ++x) {
-        auto value = std::numeric_limits<T>::lowest();
-        for (std::size_t c = first; c < first + count; ++c)
-          value = std::max(value, grid.row<T>(y, c)[static_cast<std::size_t>(x) * step]);
-        best[static_cast<std::size_t>(y * cols + x)] = value;
-      }
+    for (std::size_t i = 0; i < best.size(); ++i) {
+      if (best[i] >= bound)
+        cells.push_back(static_cast<std::uint32_t>(i));
     }
+    return;
   }
-  for (std::size_t i = 0; i < best.size(); ++i) {
-    if (best[i] >= bound)
-      cells.push_back(static_cast<std::uint32_t>(i));
+  const auto step = grid.col_step();
+  const auto ch_step = grid.channel_step();
+  for (std::int64_t y = 0; y < rows; ++y) {
+    const auto* row_base = grid.row<T>(y, first);
+    for (std::int64_t x = 0; x < cols; ++x) {
+      const auto* cell = row_base + static_cast<std::size_t>(x) * step;
+      auto value = cell[0];
+      if (ch_step == 1) {
+        for (std::size_t c = 1; c < count; ++c)
+          value = std::max(value, cell[c]);
+      } else {
+        for (std::size_t c = 1; c < count; ++c)
+          value = std::max(value, cell[c * ch_step]);
+      }
+      if (value >= bound)
+        cells.push_back(static_cast<std::uint32_t>(y * cols + x));
+    }
   }
 }
 

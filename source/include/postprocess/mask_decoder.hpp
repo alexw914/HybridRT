@@ -11,7 +11,6 @@
 #include <hrt/engine/engine.hpp>
 #include <hrt/postprocess/postprocessor.hpp>
 
-#include <opencv2/core.hpp>
 #include <optional>
 #include <span>
 
@@ -39,7 +38,7 @@ private:
 
   static auto bilinear_taps(Vector<Tap>& out, int count, double scale, double offset, int size) -> void;
 
-  cv::Mat logits_;
+  Vector<float> logits_;
   Vector<Tap> columns_;
   Vector<Tap> rows_;
   Vector<float> across_;

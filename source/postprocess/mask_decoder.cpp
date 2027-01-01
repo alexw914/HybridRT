@@ -19,24 +19,51 @@ namespace hrt::postprocess {
 
 namespace {
 
-// Adds weights[j] * channel j of the region, read as T, to `logits`.
+// Computes init_value + sum_j weights[j] * channel j of the region into `logits`.
 template <typename T>
-auto accumulate(const HeadGridView& grid, std::span<const float> weights, const core::Rect& region, cv::Mat& logits)
-    -> void {
+auto accumulate(const HeadGridView& grid, std::span<const float> weights, const core::Rect& region, float init_value,
+                float* logits) -> void {
   const auto step = grid.col_step();
-  for (std::size_t j = 0; j < weights.size(); ++j) {
-    const auto weight = weights[j];
+  const auto width = static_cast<std::size_t>(region.width);
+  if (step == 1) {
+    if (weights.empty()) {
+      std::fill_n(logits, static_cast<std::size_t>(region.height) * width, init_value);
+      return;
+    }
+    const auto w0 = weights[0];
     for (int y = 0; y < region.height; ++y) {
-      const auto* in = grid.row<T>(region.y + y, j) + static_cast<std::size_t>(region.x) * step;
-      auto* out = logits.ptr<float>(y);
-      // Contiguous NCHW rows vectorize; NHWC strides over the channels.
-      if (step == 1) {
+      const auto* in = grid.row<T>(region.y + y, 0) + region.x;
+      auto* out = logits + static_cast<std::size_t>(y) * width;
+      for (int x = 0; x < region.width; ++x)
+        out[x] = init_value + w0 * static_cast<float>(in[x]);
+    }
+    for (std::size_t j = 1; j < weights.size(); ++j) {
+      const auto weight = weights[j];
+      for (int y = 0; y < region.height; ++y) {
+        const auto* in = grid.row<T>(region.y + y, j) + region.x;
+        auto* out = logits + static_cast<std::size_t>(y) * width;
         for (int x = 0; x < region.width; ++x)
           out[x] += weight * static_cast<float>(in[x]);
-      } else {
-        for (int x = 0; x < region.width; ++x)
-          out[x] += weight * static_cast<float>(in[static_cast<std::size_t>(x) * step]);
       }
+    }
+    return;
+  }
+  const auto ch_step = grid.channel_step();
+  const auto channels = weights.size();
+  for (int y = 0; y < region.height; ++y) {
+    const auto* row_base = grid.row<T>(region.y + y, 0) + static_cast<std::size_t>(region.x) * step;
+    auto* out = logits + static_cast<std::size_t>(y) * width;
+    for (int x = 0; x < region.width; ++x) {
+      const auto* cell = row_base + static_cast<std::size_t>(x) * step;
+      float acc = init_value;
+      if (ch_step == 1) {
+        for (std::size_t j = 0; j < channels; ++j)
+          acc += weights[j] * static_cast<float>(cell[j]);
+      } else {
+        for (std::size_t j = 0; j < channels; ++j)
+          acc += weights[j] * static_cast<float>(cell[j * ch_step]);
+      }
+      out[x] = acc;
     }
   }
 }
@@ -67,7 +94,7 @@ auto MaskDecoder::decode(const HeadGridView& prototypes, std::span<const float> 
                       core::Rect{0, 0, proto_width, proto_height});
   if (region.empty())
     return mask;
-  logits_.create(region.height, region.width, CV_32F);
+  logits_.resize(static_cast<std::size_t>(region.height) * static_cast<std::size_t>(region.width));
   if (prototypes.int8()) {
     // sum_j c_j * scale * (q_j - zero_point): the scale folds into the
     // weights and the zero point into the starting value.
@@ -77,11 +104,10 @@ auto MaskDecoder::decode(const HeadGridView& prototypes, std::span<const float> 
       weights_[j] = coefficients[j] * prototypes.scale();
       sum += weights_[j];
     }
-    logits_.setTo(-static_cast<double>(sum) * prototypes.zero_point());
-    accumulate<std::int8_t>(prototypes, weights_, region, logits_);
+    const auto init_value = -sum * static_cast<float>(prototypes.zero_point());
+    accumulate<std::int8_t>(prototypes, weights_, region, init_value, logits_.data());
   } else {
-    logits_.setTo(0.0);
-    accumulate<float>(prototypes, coefficients, region, logits_);
+    accumulate<float>(prototypes, coefficients, region, 0.0F, logits_.data());
   }
 
   // Source pixel center -> network coordinate -> prototype pixel in region:
@@ -101,7 +127,7 @@ auto MaskDecoder::decode(const HeadGridView& prototypes, std::span<const float> 
                 region.height);
   across_.resize(static_cast<std::size_t>(region.height) * static_cast<std::size_t>(width));
   for (int y = 0; y < region.height; ++y) {
-    const auto* in = logits_.ptr<float>(y);
+    const auto* in = logits_.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(region.width);
     auto* out = across_.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
     for (int x = 0; x < width; ++x) {
       const auto& tap = columns_[static_cast<std::size_t>(x)];
