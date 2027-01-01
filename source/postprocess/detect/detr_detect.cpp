@@ -84,34 +84,40 @@ protected:
     const HeadGridView boxes(*outputs[0], index, std::nullopt);
     const HeadGridView scores(*outputs[combined ? 0 : 1], index, std::nullopt);
     const std::int64_t score_first = combined ? 4 : 0;
-    logits_.resize(score_channels_);
+    const auto softmax = param_.score_activation == ScoreActivation::Softmax;
+    if (softmax)
+      logits_.resize(score_channels_);
     for (std::size_t i = 0; i < count_; ++i) {
       const Array<float, 4> box{boxes.at(i, 0), boxes.at(i, 1), boxes.at(i, 2), boxes.at(i, 3)};
       if (!std::isfinite(box[0]) || !std::isfinite(box[1]) || !std::isfinite(box[2]) || !std::isfinite(box[3]) ||
           box[2] <= 0.0F || box[3] <= 0.0F)
         continue;
-      for (std::size_t c = 0; c < score_channels_; ++c)
-        logits_[c] = scores.at(i, score_first + static_cast<std::int64_t>(c));
-      if (param_.score_activation == ScoreActivation::Softmax) {
+      if (softmax) {
+        for (std::size_t c = 0; c < score_channels_; ++c)
+          logits_[c] = scores.at(i, score_first + static_cast<std::int64_t>(c));
         if (!std::all_of(logits_.begin(), logits_.end(), [](float value) -> bool { return std::isfinite(value); }))
           continue;
         core::softmax(logits_);
       }
       std::size_t cls = 0;
-      float score = -1.0F;
+      float score = 0.0F;
+      bool found = false;
       for (std::size_t c = 0; c < score_channels_; ++c) {
         if (param_.background_class >= 0 && c == static_cast<std::size_t>(param_.background_class))
           continue;
-        auto value = logits_[c];
+        const auto value = softmax ? logits_[c] : scores.at(i, score_first + static_cast<std::int64_t>(c));
         if (!std::isfinite(value))
           continue;
-        if (param_.score_activation == ScoreActivation::Sigmoid)
-          value = core::sigmoid(value);
-        if (value > score) {
+        if (!found || value > score) {
           cls = c - (param_.background_class >= 0 && c > static_cast<std::size_t>(param_.background_class) ? 1U : 0U);
           score = value;
+          found = true;
         }
       }
+      if (!found)
+        continue;
+      if (param_.score_activation == ScoreActivation::Sigmoid)
+        score = core::sigmoid(score);
       if (!(score >= param_.confidence_threshold[cls]))
         continue;
       const auto rect = transform.clip_reverse(core::center_box(

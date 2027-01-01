@@ -295,11 +295,22 @@ private:
   auto refine_dark(float& x, float& y, const float* map, std::int64_t height, std::int64_t width) -> void {
     const auto px = static_cast<int>(x);
     const auto py = static_cast<int>(y);
-    if (px < 2 || py < 2 || px > width - 3 || py > height - 3)
+    const auto rows = static_cast<int>(height);
+    const auto cols = static_cast<int>(width);
+    if (px < 2 || py < 2 || px > cols - 3 || py > rows - 3)
       return;
-    const cv::Mat raw(static_cast<int>(height), static_cast<int>(width), CV_32FC1, const_cast<float*>(map));
-    cv::GaussianBlur(raw, blurred_, cv::Size(11, 11), 0.0, 0.0, cv::BORDER_CONSTANT);
-    auto at = [&](int dy, int dx) -> float { return std::log(std::max(blurred_.at<float>(py + dy, px + dx), 1e-10F)); };
+    // An 11x11 blur (radius 5) over the 5x5 neighborhood [py-2..py+2, px-2..px+2]
+    // depends only on [py-7..py+7, px-7..px+7] with zero border outside the map.
+    const auto x0 = std::max(0, px - 7);
+    const auto y0 = std::max(0, py - 7);
+    const auto x1 = std::min(cols, px + 8);
+    const auto y1 = std::min(rows, py + 8);
+    const cv::Mat raw(rows, cols, CV_32FC1, const_cast<float*>(map));
+    cv::GaussianBlur(raw(cv::Rect(x0, y0, x1 - x0, y1 - y0)), blurred_, cv::Size(11, 11), 0.0, 0.0,
+                     cv::BORDER_CONSTANT);
+    const auto lx = px - x0;
+    const auto ly = py - y0;
+    auto at = [&](int dy, int dx) -> float { return std::log(std::max(blurred_.at<float>(ly + dy, lx + dx), 1e-10F)); };
     const auto center = at(0, 0);
     const auto dx = 0.5F * (at(0, 1) - at(0, -1));
     const auto dy = 0.5F * (at(1, 0) - at(-1, 0));

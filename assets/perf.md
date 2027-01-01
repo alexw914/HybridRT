@@ -4,6 +4,123 @@ Before/after optimization records, newest first. Current benchmark results and r
 
 Each entry states the cause/change, measurement conditions, data, and validation or limits. Values are historical for that source revision; later entries may supersede them. Missing historical settings are marked rather than inferred.
 
+## 2027-01-01: reduce postprocess hot-path allocations and redundant work
+
+### Bottlenecks and changes
+
+Code audit of `source/postprocess/` identified repeated per-call/per-object
+allocations and work performed before NMS or over unused regions:
+
+- `nms.cpp`: `rotated_iou()` now reuses a caller-owned `Vector<cv::Point2f>`
+  scratch buffer instead of allocating per pair; `nms()` and `nms_rotated()`
+  compact kept boxes in place without copying into a temporary vector;
+  `nms_indices()` returns early for `size <= 1` and reserves `kept`.
+- `common.cpp` (`CellScanner::scan_max_cells()`): NCHW initializes `best` from
+  the first class plane via `std::memcpy` instead of filling with `lowest()`;
+  NHWC evaluates the per-cell max directly and pushes passing cells without
+  allocating or rescanning `best`, using contiguous inner loops when
+  `channel_step() == 1`.
+- `yolo_keypoint.cpp` & `yolo_segment.cpp`: deferred keypoint decoding and mask
+  coefficient reads until after NMS via lightweight `CellRef { head, x, y }`
+  entries, avoiding duplicate `decode_ltrb()` on multi-class cells and reusing
+  a member `coefficients_` buffer.
+- `detr_detect.cpp`: skipped copying class scores into `logits_` when
+  `score_activation != Softmax`; for `Sigmoid`, finds the maximum raw logit
+  first and applies `core::sigmoid()` once on the winning class.
+- `mask_decoder.hpp/.cpp`: replaced `cv::Mat logits_` with flat `Vector<float>`
+  to avoid per-object `cv::Mat::create()` reallocation, folded `init_value`
+  into the first NCHW channel pass (removing `setTo()`), and inverted NHWC
+  `accumulate()` to `y -> x -> j` for contiguous dot products.
+- `ocr.cpp`: replaced `cv::Mat mask_` with a reused flat
+  `Vector<std::uint8_t> mask_data_` wrapped as a `cv::Mat` inside the DB
+  contour loop.
+- `general_keypoint.cpp`: `refine_dark()` now applies the 11×11 Gaussian blur
+  only to the clipped `[py-7..py+7, px-7..px+7]` (at most 15×15) ROI around the
+  peak instead of blurring the entire heatmap.
+
+### Measurements
+
+Apple M5 Pro (15 CPU cores), macOS 27.2.1, Apple Clang 21.0.0, Release (`-O3`),
+OpenCV 4.10.0, ONNX Runtime 1.31.0 CPU, Google Benchmark 1.9.5, single thread,
+no affinity. Before is `d65fd28`, after is the working tree with all changes
+above. Three interleaved pairs in AB, BA, AB order (`hybridrt_bench_postprocess`,
+batch 1, ≥0.2 s warmup and ≥0.5 s measurement per run). Real ORT FP32 outputs
+reused outside the timed loop. Values are median µs per image; `Paired` is the
+median of the three within-pair percentage changes.
+
+| Case (`BM_Type/*/1/real_time`, ONNX FP32) | Before (µs) | After (µs) | Change | Paired | Objects |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `Yolo26Keypoint:yolo26n_pose_raw` | 4.252 | 3.235 | -23.9% | -23.5% | 4 |
+| `Ocr:ppocrv6_tiny_det` | 181.269 | 172.022 | -5.1% | -5.4% | 37 |
+| `Yolo26Segment:yolo26n_segment_raw` | 175.647 | 169.494 | -3.5% | -2.8% | 5 |
+| `YoloV8Segment:yolov8n_segment_raw` | 137.178 | 133.519 | -2.7% | -2.7% | 4 |
+| `GeneralYoloSegment:yolov8n_segment` | 157.661 | 155.110 | -1.6% | -0.1% | 6 |
+| `E2ESegment:yolo26n_e2e_segment` | 121.382 | 119.860 | -1.3% | -0.8% | 4 |
+| `DetrDetect:rtdetr_l_detect` | 23.652 | 22.085 | -6.6% | +9.2% | 9 |
+| `GeneralDetect:yolov8n_detect` | 24.139 | 23.791 | -1.4% | -0.9% | 5 |
+| `YoloV8Rotated:yolov8n_obb_raw` | 103.324 | 102.610 | -0.7% | -0.7% | 11 |
+| `GeneralYoloPose:yolov8n_pose` | 0.718 | 0.713 | -0.8% | -0.7% | 4 |
+| `YoloV8Detect:yolov8_detect` | 48.294 | 48.033 | -0.5% | -0.5% | 5 |
+| `Yolo26Detect:yolo26n_detect_raw` | 43.996 | 43.781 | -0.5% | +1.8% | 5 |
+| `YoloV5Detect:yolov5_detect` | 14.913 | 15.196 | +1.9% | +0.1% | 4 |
+| `YoloV8Keypoint:yolov8n_face` | 4.679 | 4.746 | +1.4% | +1.7% | 2 |
+| `Yolo26Rotated:yolo26n_obb_raw` | 80.565 | 81.848 | +1.6% | +2.2% | 10 |
+| `GeneralRotated:yolov8n_obb` | 63.744 | 65.482 | +2.7% | -1.1% | 11 |
+
+`Yolo26Keypoint` (-23.9%) benefits directly from deferring 17-keypoint decoding
+until after NMS. `Ocr:ppocrv6_tiny_det` (-5.1%) benefits from removing 37
+per-contour `cv::Mat` allocations. The raw segment decoders (`YoloV8Segment`
+-2.7%, `Yolo26Segment` -3.5%) combine deferred mask coefficient reads with the
+flat `MaskDecoder` buffer and folded `init_value`. Detection and rotated cases
+with few candidates are within ~2% run-to-run noise on NCHW FP32.
+
+#### RK3588 (ROCK 5B+, RKNN INT8, Cortex-A76)
+
+ROCK 5B+ (RK3588, Linux 6.1.84 aarch64), GCC 12.2.0, CMake 4.4.3, Release
+(`-O3`), OpenCV 4.6.0, RKNN runtime (`librknnrt.so`), Google Benchmark 1.9.5,
+single thread pinned to Cortex-A76 core 4 (`taskset -c 4`). Same `d65fd28` vs
+working-tree AB, BA, AB protocol (`BM_Type/*/1/1/real_time`, batch 1, ≥0.2 s
+warmup and ≥0.5 s measurement per run). Only valid INT8 cases with non-empty
+decoded objects are listed (`DetrDetect` skipped; single-output merged INT8
+models with 0 decoded objects omitted).
+
+| Case (`BM_Type/*/1/1/real_time`, RKNN INT8) | Before (µs) | After (µs) | Change | Paired | Objects |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `Yolo26Keypoint:yolo26n_pose_raw` | 14.643 | 11.316 | -22.7% | -22.6% | 4 |
+| `Ocr:ppocrv6_tiny_det` | 835.942 | 765.146 | -8.5% | -8.5% | 38 |
+| `YoloV8Detect:yolov8_detect` | 130.885 | 122.151 | -6.7% | -6.5% | 5 |
+| `Yolo26Detect:yolo26n_detect_raw` | 124.997 | 117.544 | -6.0% | -6.1% | 5 |
+| `YoloV8Keypoint:yolov8n_face` | 13.525 | 12.820 | -5.2% | -5.2% | 2 |
+| `Yolo26Segment:yolo26n_segment_raw` | 918.980 | 894.912 | -2.6% | -2.6% | 5 |
+| `YoloV8Segment:yolov8n_segment_raw` | 689.089 | 671.448 | -2.6% | -2.7% | 4 |
+| `YoloV5Detect:yolov5_detect` | 44.262 | 43.650 | -1.4% | -1.3% | 4 |
+| `Yolo26Rotated:yolo26n_obb_raw` | 429.632 | 425.830 | -0.9% | -0.9% | 10 |
+| `YoloV8Rotated:yolov8n_obb_raw` | 530.420 | 527.229 | -0.6% | +0.2% | 11 |
+
+On RK3588 INT8 raw-head outputs, `CellScanner`'s `memcpy` initialization and
+deferred keypoint/mask decoding show larger gains than on M5 Pro FP32:
+`YoloV8Detect` (-6.7%), `Yolo26Detect` (-6.0%), `YoloV8Keypoint` (-5.2%),
+`Yolo26Keypoint` (-22.7%), `Ocr:ppocrv6_tiny_det` (-8.5%), and raw segment
+decoders (-2.6%).
+
+### Validation and limits
+
+- macOS (Apple M5 Pro): `cmake --build build/release -j` (64/64 targets,
+  `-Werror`), `clang-format --dry-run --Werror`, `git diff --check`, and
+  `ctest --test-dir build/release --output-on-failure -E "bench_"` (243/243
+  passed, 13 skipped).
+- RK3588 (ROCK 5B+): native Release build (`build/rk3588-native`, GCC 12.2.0,
+  `-Werror`) and `ctest --test-dir build/rk3588-native --output-on-failure -E "bench_"`
+  passed **177/177** (11 skipped for unavailable CUDA/Ascend/external OCR
+  fixtures), covering DMA-buffer, RGA preprocessing, RKNN engine, and RKNN
+  static-batch `ImageModelTest` models.
+- All benchmarked cases on both macOS and RK3588 produced identical
+  `decoded_objects` counts before and after.
+- Not timed locally: heatmap `refine_dark()` (the template `GeneralKeypoint`
+  model `rtmpose_m_pose` uses SimCC) and non-macOS/non-RK3588 platforms and
+  backends (x86 Linux, Windows, CUDA/TensorRT, Ascend/CANN/DVPP, MNN, ncnn,
+  OpenVINO, DirectML, Python pytest).
+
 ## 2026-12-30: reuse Metal host mappings and sample exact pixel centers
 
 ### Rechecking the earlier single-image result

@@ -249,14 +249,14 @@ private:
       const auto bounds = cv::boundingRect(points) & cv::Rect(0, 0, width, height);
       if (bounds.empty())
         continue;
-      mask_.create(bounds.size(), CV_8U);
-      mask_.setTo(0);
+      mask_data_.assign(static_cast<std::size_t>(bounds.width) * static_cast<std::size_t>(bounds.height), 0);
+      cv::Mat mask(bounds.height, bounds.width, CV_8U, mask_data_.data());
       Array<cv::Point, 4> polygon;
       for (std::size_t j = 0; j < 4; ++j)
         polygon[j] = {static_cast<int>(points[j].x) - bounds.x, static_cast<int>(points[j].y) - bounds.y};
-      cv::fillConvexPoly(mask_, polygon, 1);
+      cv::fillConvexPoly(mask, polygon, 1);
       // The mean of int8 values dequantizes like one value.
-      const auto mean = cv::mean(probability(bounds), mask_)[0];
+      const auto mean = cv::mean(probability(bounds), mask)[0];
       const auto score = std::is_same_v<T, float>
                              ? static_cast<float>(mean)
                              : static_cast<float>(static_cast<double>(map.scale) * (mean - map.zero_point));
@@ -314,7 +314,7 @@ private:
   Vector<String> characters_;
   core::Buffer scratch_{core::MemoryType::Cpu, core::DataType::Float32};
   cv::Mat bitmap_;
-  cv::Mat mask_;
+  Vector<std::uint8_t> mask_data_;
   Vector<Vector<cv::Point>> contours_;
 };
 
