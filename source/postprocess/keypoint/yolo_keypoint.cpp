@@ -84,65 +84,80 @@ public:
 protected:
   auto decode(KeypointResultMap& result, const core::Buffers& outputs, std::size_t index,
               const preprocess::ImageTransform& transform) -> bool override {
-    for (auto& per_class : candidates_)
-      per_class.clear();
-    candidates_.resize(class_num_);
-    for (std::size_t head = 0; head < outputs.size(); ++head) {
-      const HeadGridView grid(*outputs[head], index, layout_);
-      tables_[head].bind(grid, logit_threshold_);
-      decode_head(grid, tables_[head], strides_[head]);
-    }
+    rects_.resize(class_num_);
+    scores_.resize(class_num_);
+    cells_.resize(class_num_);
     for (std::size_t cls = 0; cls < class_num_; ++cls) {
-      auto& objects = candidates_[cls];
-      rects_.clear();
-      scores_.clear();
-      for (const auto& object : objects) {
-        rects_.push_back(object.box.rect);
-        scores_.push_back(object.box.score);
-      }
-      for (auto k : nms_indices(rects_, scores_, iou_threshold_[cls])) {
-        auto& object = objects[k];
-        object.box.rect = transform.clip_reverse(object.box.rect);
-        if (object.box.rect.empty())
+      rects_[cls].clear();
+      scores_[cls].clear();
+      cells_[cls].clear();
+    }
+    Vector<HeadGridView> grids;
+    grids.reserve(outputs.size());
+    for (std::size_t head = 0; head < outputs.size(); ++head) {
+      const auto& grid = grids.emplace_back(*outputs[head], index, layout_);
+      tables_[head].bind(grid, logit_threshold_);
+      decode_head(head, grid, tables_[head], strides_[head]);
+    }
+    const auto first_keypoint = bins_ * 4 + class_num_;
+    const auto kp_scale = use_dfl_ ? 2.0F : 1.0F;
+    const auto kp_offset = use_dfl_ ? 0.0F : 0.5F;
+    for (std::size_t cls = 0; cls < class_num_; ++cls) {
+      for (auto k : nms_indices(rects_[cls], scores_[cls], iou_threshold_[cls])) {
+        const auto box = transform.clip_reverse(rects_[cls][k]);
+        if (box.empty())
           continue;
-        object.box.score = core::sigmoid(object.box.score);
-        for (auto& keypoint : object.keypoints)
-          keypoint.point = transform.reverse(keypoint.point);
-        result[static_cast<std::int64_t>(cls)].push_back(std::move(object));
+        auto& object = result[static_cast<std::int64_t>(cls)].emplace_back();
+        object.box = {box, core::sigmoid(scores_[cls][k]), static_cast<std::int64_t>(cls), -1};
+        const auto& ref = cells_[cls][k];
+        const auto& grid = grids[ref.head];
+        const auto& tables = tables_[ref.head];
+        const auto stride = strides_[ref.head];
+        const auto ox = static_cast<float>(ref.x) + kp_offset;
+        const auto oy = static_cast<float>(ref.y) + kp_offset;
+        object.keypoints.reserve(keypoint_num_);
+        for (std::size_t j = 0; j < keypoint_num_; ++j) {
+          const auto channel = first_keypoint + j * kKeypointValues;
+          const core::Point2f point{(grid.at(ref.y, ref.x, channel) * kp_scale + ox) * stride.x,
+                                    (grid.at(ref.y, ref.x, channel + 1) * kp_scale + oy) * stride.y};
+          const auto visibility = sigmoid_at(grid, tables, ref.y, ref.x, channel + 2);
+          object.keypoints.push_back(
+              {transform.reverse(point),
+               visibility >= keypoint_threshold_ ? KeypointVisible::Visible : KeypointVisible::Invisible, visibility});
+        }
       }
     }
     return true;
   }
 
 private:
-  auto decode_head(const HeadGridView& grid, const QuantTables& tables, core::Point2f stride) -> void {
+  struct CellRef {
+    std::size_t head = 0;
+    std::int64_t x = 0;
+    std::int64_t y = 0;
+  };
+
+  auto decode_head(std::size_t head, const HeadGridView& grid, const QuantTables& tables, core::Point2f stride)
+      -> void {
     const auto box_channels = bins_ * 4;
-    const auto first_keypoint = box_channels + class_num_;
     const auto min_score = grid.raw_bound(min_logit_);
     for (const auto cell : scan_.scan_max_score(grid, box_channels, class_num_, min_score)) {
       const std::int64_t y = cell / grid.cols();
       const std::int64_t x = cell % grid.cols();
+      bool decoded = false;
+      core::Rect2f box;
       for (std::size_t cls = 0; cls < class_num_; ++cls) {
         if (grid.raw(y, x, box_channels + cls) < tables.bound(cls))
           continue;
         // The logit ranks candidates in NMS; only kept ones take the sigmoid.
         const auto score = grid.at(y, x, box_channels + cls);
-        auto& object = candidates_[cls].emplace_back();
-        object.box = {ltrb_box(x, y, decode_ltrb(grid, tables, y, x, bins_, use_dfl_), stride), score,
-                      static_cast<std::int64_t>(cls), -1};
-        object.keypoints.reserve(keypoint_num_);
-        const auto kp_scale = use_dfl_ ? 2.0F : 1.0F;
-        const auto ox = static_cast<float>(x) + (use_dfl_ ? 0.0F : 0.5F);
-        const auto oy = static_cast<float>(y) + (use_dfl_ ? 0.0F : 0.5F);
-        for (std::size_t j = 0; j < keypoint_num_; ++j) {
-          const auto channel = first_keypoint + j * kKeypointValues;
-          const core::Point2f point{(grid.at(y, x, channel) * kp_scale + ox) * stride.x,
-                                    (grid.at(y, x, channel + 1) * kp_scale + oy) * stride.y};
-          const auto visibility = sigmoid_at(grid, tables, y, x, channel + 2);
-          object.keypoints.push_back(
-              {point, visibility >= keypoint_threshold_ ? KeypointVisible::Visible : KeypointVisible::Invisible,
-               visibility});
+        if (!decoded) {
+          box = ltrb_box(x, y, decode_ltrb(grid, tables, y, x, bins_, use_dfl_), stride);
+          decoded = true;
         }
+        rects_[cls].push_back(box);
+        scores_[cls].push_back(score);
+        cells_[cls].push_back({head, x, y});
       }
     }
   }
@@ -159,9 +174,9 @@ private:
   Vector<float> logit_threshold_;
   float min_logit_ = 0.0F;
   engine::DataLayout layout_ = engine::DataLayout::Nchw;
-  Vector<KeypointResult> candidates_;
-  Vector<core::Rect2f> rects_;
-  Vector<float> scores_;
+  Vector<Vector<core::Rect2f>> rects_;
+  Vector<Vector<float>> scores_;
+  Vector<Vector<CellRef>> cells_;
 };
 
 } // namespace

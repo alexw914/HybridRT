@@ -59,6 +59,7 @@ public:
     mask_logit_ = core::logit(param.mask_threshold);
     layout_ = engine.proto().output_layout;
     tables_.resize(outputs_.heads.size());
+    coefficients_.resize(outputs_.masks);
     return true;
   }
 
@@ -76,27 +77,32 @@ protected:
     const HeadGridView prototypes(*outputs[outputs_.prototypes], index, layout_);
     rects_.resize(class_num_);
     scores_.resize(class_num_);
-    coefficients_.resize(class_num_);
+    cells_.resize(class_num_);
     for (std::size_t cls = 0; cls < class_num_; ++cls) {
       rects_[cls].clear();
       scores_[cls].clear();
-      coefficients_[cls].clear();
+      cells_[cls].clear();
     }
+    Vector<HeadGridView> grids;
+    grids.reserve(outputs_.heads.size());
     for (std::size_t k = 0; k < outputs_.heads.size(); ++k) {
-      const HeadGridView grid(*outputs[outputs_.heads[k]], index, layout_);
+      const auto& grid = grids.emplace_back(*outputs[outputs_.heads[k]], index, layout_);
       tables_[k].bind(grid, logit_threshold_);
-      decode_head(grid, tables_[k], strides_[k]);
+      decode_head(k, grid, tables_[k], strides_[k]);
     }
-    const auto masks = outputs_.masks;
+    const auto first_mask = bins_ * 4 + class_num_;
     for (std::size_t cls = 0; cls < class_num_; ++cls) {
       for (auto k : nms_indices(rects_[cls], scores_[cls], iou_threshold_[cls])) {
         const auto box = transform.clip_reverse(rects_[cls][k]);
         if (box.empty())
           continue;
+        const auto& ref = cells_[cls][k];
+        const auto& grid = grids[ref.head];
+        for (std::size_t j = 0; j < outputs_.masks; ++j)
+          coefficients_[j] = grid.at(ref.y, ref.x, first_mask + j);
         auto& objects = result[static_cast<std::int64_t>(cls)];
         objects.emplace_back().box = {box, core::sigmoid(scores_[cls][k]), static_cast<std::int64_t>(cls), -1};
-        masks_.add(std::span(coefficients_[cls]).subspan(k * masks, masks), rects_[cls][k], box,
-                   static_cast<std::int64_t>(cls), objects.size() - 1);
+        masks_.add(coefficients_, rects_[cls][k], box, static_cast<std::int64_t>(cls), objects.size() - 1);
       }
     }
     masks_.decode(prototypes, transform, mask_logit_, result);
@@ -104,22 +110,33 @@ protected:
   }
 
 private:
-  auto decode_head(const HeadGridView& grid, const QuantTables& tables, core::Point2f stride) -> void {
+  struct CellRef {
+    std::size_t head = 0;
+    std::int64_t x = 0;
+    std::int64_t y = 0;
+  };
+
+  auto decode_head(std::size_t head, const HeadGridView& grid, const QuantTables& tables, core::Point2f stride)
+      -> void {
     const auto box_channels = bins_ * 4;
-    const auto first_mask = box_channels + class_num_;
     const auto min_score = grid.raw_bound(min_logit_);
     for (const auto cell : scan_.scan_max_score(grid, box_channels, class_num_, min_score)) {
       const std::int64_t y = cell / grid.cols();
       const std::int64_t x = cell % grid.cols();
+      bool decoded = false;
+      core::Rect2f box;
       for (std::size_t cls = 0; cls < class_num_; ++cls) {
         if (grid.raw(y, x, box_channels + cls) < tables.bound(cls))
           continue;
         // The logit ranks candidates in NMS; only kept ones take the sigmoid.
         const auto score = grid.at(y, x, box_channels + cls);
-        rects_[cls].push_back(ltrb_box(x, y, decode_ltrb(grid, tables, y, x, bins_, use_dfl_), stride));
+        if (!decoded) {
+          box = ltrb_box(x, y, decode_ltrb(grid, tables, y, x, bins_, use_dfl_), stride);
+          decoded = true;
+        }
+        rects_[cls].push_back(box);
         scores_[cls].push_back(score);
-        for (std::size_t j = 0; j < outputs_.masks; ++j)
-          coefficients_[cls].push_back(grid.at(y, x, first_mask + j));
+        cells_[cls].push_back({head, x, y});
       }
     }
   }
@@ -138,7 +155,8 @@ private:
   engine::DataLayout layout_ = engine::DataLayout::Nchw;
   Vector<Vector<core::Rect2f>> rects_;
   Vector<Vector<float>> scores_;
-  Vector<Vector<float>> coefficients_;
+  Vector<Vector<CellRef>> cells_;
+  Vector<float> coefficients_;
   MaskBatch masks_;
 };
 
